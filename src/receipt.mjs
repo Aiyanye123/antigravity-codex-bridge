@@ -11,6 +11,13 @@ export function excerpt(text, limit) {
   return `${text.slice(0, head)}\n…\n${text.slice(-(limit - 3 - head))}`;
 }
 
+export function redactAttachmentPaths(text, imagePaths) {
+  for (const file of imagePaths) {
+    text = text.replaceAll(file, "[图片路径]").replaceAll(JSON.stringify(file).slice(1, -1), "[图片路径]");
+  }
+  return text;
+}
+
 function summaryBlock(text) {
   return /^AGY_SUMMARY_BEGIN[ \t]*\r?\n([\s\S]*?)^AGY_SUMMARY_END[ \t]*\r?$/m.exec(text)?.[1].trim();
 }

@@ -314,8 +314,9 @@ function childLifecycle(child, platform = process.platform) {
 }
 
 class CodexReader {
-  constructor(codex, spawnProcess = spawn) {
+  constructor(codex, { cwd, spawnProcess = spawn } = {}) {
     this.codex = codex;
+    this.cwd = cwd;
     this.spawnProcess = spawnProcess;
     this.nextId = 1;
     this.pending = new Map();
@@ -333,6 +334,7 @@ class CodexReader {
 
   start() {
     const server = this.spawnProcess(this.codex, ["app-server", "--listen", "stdio://"], {
+      cwd: this.cwd,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -372,6 +374,7 @@ class CodexReader {
     });
     this.ready = this.request("initialize", {
       clientInfo: { name: "agy_codex_bridge_reader", version: "0.1.0" },
+      capabilities: { experimentalApi: true },
     }).then(() => server.stdin.write('{"method":"initialized"}\n')).catch((error) => {
       fail(error);
       throw error;

@@ -104,9 +104,15 @@ After Gemini confirms the binding and working folder, give Antigravity a task. I
 
 To switch to direct execution, ask Antigravity to use direct mode (`submit` with `execution_mode: "direct"`). It starts the task immediately in a new or existing chat. Later tasks on the same binding keep using direct mode. To switch back, ask Antigravity to use desktop mode (`execution_mode: "desktop"`).
 
-Direct turns use Codex's local settings unless you explicitly request a different `sandbox` or `approval_policy`. Desktop submissions reject those overrides and use the desktop chat's settings. An explicit read-only or workspace-write sandbox uses MXC for the child process on Windows. Keep Antigravity open for approval requests and the final receipt. You can ask Gemini to steer or interrupt an active direct turn. When Codex asks for approval or an answer, Gemini shows the specific request, sends your decision through `approve`, and resumes waiting.
+Direct turns use Codex's local settings unless you explicitly request a different `sandbox` or `approval_policy`. An explicit read-only or workspace-write sandbox uses MXC for the child process on Windows. Keep Antigravity open for approval requests and the final receipt. You can ask Gemini to steer or interrupt an active direct turn. When Codex asks for approval or an answer, Gemini shows the specific request, sends your decision through `approve`, and resumes waiting.
 
-The bridge releases the write connection when a direct turn finishes. Opening the chat in Codex App can take that connection. If the next direct task encounters an active writer, the bridge can queue it once under the existing chat's permissions. With an explicit sandbox or approval override, it reports the conflict and waits for the user to decide whether to queue separately.
+You can request `model` and `effort` for a direct task. The bridge validates them against the target workspace's Codex catalog for a new chat, or against the provider reported by an existing chat after it resumes. The settings apply from the start of the turn and become the chat's defaults. For an existing chat, `persist_thread_settings: true` confirms that change. Start a new named chat to keep the current chat's defaults.
+
+The bridge releases the write connection when a direct turn finishes. Opening the chat in Codex App can take that connection. If an ordinary direct task encounters an active writer, the bridge can queue it once under the existing chat's settings. A task with custom sandbox, approval, model, or reasoning settings or image attachments reports the conflict and stays out of the queue. Desktop mode uses the App's settings and rejects the direct-only options and attachments.
+
+For a running direct task, `status` with `include_progress: true` shows the latest short plan, active operations, patch evidence, token usage, and any reported model reroutes. Use `can_steer` and `can_interrupt` to see whether the current bridge can send those requests. When the connection is unavailable, the tool gives a reason. `watch` keeps waiting through ordinary progress updates.
+
+The final `watch` receipt and `status` with `report_mode: "summary"` or `"full"` include `changed_files` from completed native Codex patches, including move destinations, and `model_reroutes` when Codex reports a reroute. Both lists indicate truncation. Patch evidence covers native patch operations only. Check the final Git diff separately when you need to account for shell writes or verify the net changes. The evidence follows the same 30-day retention as the receipt.
 
 ### Run tasks in parallel
 
@@ -135,12 +141,17 @@ The `agydex` agent enables Antigravity's terminal with `commandExecutionPolicy: 
 
 Gemini delegates source edits, code review, builds, tests, work in other folders, and lengthy reviews to Codex. Before writing to Git, it checks whether a Codex task is active in the same worktree. Pulls and merges must be fast-forward, and pushes require explicit user authorization for the destination branch. Force pushes, `reset --hard`, `clean`, and history rewrites are prohibited.
 
-The bridge's 12 MCP tools cover sessions and tasks through `bind`, `unbind`, `submit`, `status`, `list_tasks`, `recent_replies`, `dismiss`, `resume_draft`, `steer`, `interrupt`, `approve`, and `watch`.
+The bridge provides 14 MCP tools. `bind`, `unbind`, `submit`, `status`, `list_tasks`, `recent_replies`, `dismiss`, `resume_draft`, `steer`, `interrupt`, `approve`, and `watch` manage sessions and tasks. Two read-only tools work from the current workspace without a binding.
+
+- `list_codex_models` shows the effective model settings and the configured provider's catalog, including available reasoning efforts and reference service tiers. It leaves those settings unchanged.
+- `list_codex_threads` shows recent unarchived sessions recorded in the local Codex index for this exact workspace. It returns titles and links you can use with `bind`. The list follows Codex's account visibility rules and can lag behind recent activity. If the index is unavailable, the tool reports the error.
+
+To add these tools to an existing installation, rerun the installer for the same scope and restart Antigravity.
 
 ## Completion, files, and local data
 
 - **Waiting and reporting.** While the Antigravity conversation is open, Gemini can wait for a reply in the background for up to an hour at a time. Gemini checks the Codex reply against your request, follows up on gaps, and summarizes the outcome in Simplified Chinese. It can consult a document or a named result file when needed. It can follow up on routine work you already authorized. It will ask about scope changes, material decisions, or approvals in Codex App. If you exit Antigravity, resume the original conversation and say “Check the result.”
-- **Images and files.** Save the material in a local folder Codex can access and include the full path in your request, such as `C:\Work\MyProject\reference.png` or `/home/you/Work/MyProject/reference.png`. The bridge carries text tasks and replies. Files stay on your computer, and Codex can read them by path. To attach an image directly to a chat, add it in Codex App.
+- **Images and files.** Direct tasks accept `image_paths` with up to four absolute paths to readable PNG, JPEG, or WebP files, up to 10 MiB each. You can explicitly supply files outside the workspace. The bridge passes the paths as native `localImage` inputs, and Codex reads the files as attachments. For desktop tasks, add native attachments in Codex App. For other files, include a path Codex can access, such as `C:\Work\MyProject\notes.txt` or `/home/you/Work/MyProject/notes.txt`.
 - **Configuration and records.** Global configuration lives in `~/.gemini/config` (`%USERPROFILE%\.gemini\config` on Windows). Workspace configuration lives in `.agents` under the project. Bindings, task state, and replies are stored in `.state/bridge.sqlite` under the bridge installation folder by default. On startup, the bridge clears local reply text from finished tasks last updated over 30 days ago. Task records and bindings are kept. The bridge starts with Antigravity. Each tool uses its own model service to process tasks.
 
 ## Troubleshooting

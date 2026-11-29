@@ -1,6 +1,6 @@
 import core from "../core.cjs";
 import { setTimeout as delay } from "node:timers/promises";
-import { finalMessage } from "./receipt.mjs";
+import { finalMessage, redactAttachmentPaths } from "./receipt.mjs";
 
 const { defaultSession, getBinding, markAccepted, recordResult, taskMarker, transaction } = core;
 
@@ -191,7 +191,17 @@ async function observeResult(database, reader, task) {
       state = "interrupted";
       detail = "Codex 回合已中止。";
     } else if (turn.status === "completed") {
-      report = finalMessage(turn)?.text ?? null;
+      const answer = finalMessage(turn)?.text;
+      if (answer) {
+        const imagePaths = [];
+        for (const item of turn.items) {
+          if (item.type !== "userMessage") continue;
+          for (const input of item.content) {
+            if (input.type === "localImage" && input.path) imagePaths.push(input.path);
+          }
+        }
+        report = redactAttachmentPaths(answer, imagePaths);
+      }
       state = report ? "reported" : "no_report";
       if (!report) detail = "Codex 回合已完成，记录中没有最终文字回复。";
     }

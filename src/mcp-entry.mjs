@@ -12,6 +12,8 @@ import {
 import { excerpt, receiptInstruction, recentReplies, reportFields } from "./receipt.mjs";
 import { addWorktree, inspectWorktree, planWorktree } from "./worktree.mjs";
 import { DirectRun, threadHasActiveWriter } from "./direct-run.mjs";
+import { listCodexModels, listCodexThreads, validateModelOverrides } from "./codex-discovery.mjs";
+import { validateImagePaths } from "./image-input.mjs";
 
 const {
   bindingWorktree, CodexReader, defaultSession, getBinding, markAccepted, openDatabase, queueTask,
@@ -24,7 +26,7 @@ if (!["desktop", "direct"].includes(defaultMode) || extraArgs.length) {
 const workspace = workspacePath(directory);
 const database = openDatabase(statePath);
 clearExpiredReports(database);
-const reader = new CodexReader(codex);
+const reader = new CodexReader(codex, { cwd: workspace });
 const server = new McpServer({ name: "agy-codex-bridge", version: "0.1.0" }, {
   instructions: "Use bridge tools directly.",
 });
@@ -94,6 +96,14 @@ function textReply(data) {
   return { content: [{ type: "text", text: JSON.stringify(data) }] };
 }
 
+function directEvidenceFields(json) {
+  const stored = JSON.parse(json);
+  if (Array.isArray(stored)) return { tool_results: stored };
+  if (stored?.version !== 1) return {};
+  const { tool_results, changed_files, model_reroutes } = stored;
+  return { tool_results, changed_files, ...(model_reroutes.entries.length && { model_reroutes }) };
+}
+
 function reportStatus(task, watchState, extra = {}, reportMode = "none", turnTaskIds = taskIdsForTurn(database, task)) {
   const binding = getBinding(database, task.owner, task.session_name);
   const worktree = binding?.workspace && sameWorkspace(binding.workspace, task.workspace) ? bindingWorktree(binding) : null;
@@ -110,7 +120,7 @@ function reportStatus(task, watchState, extra = {}, reportMode = "none", turnTas
     desktop_fallback: Boolean(task.desktop_fallback),
     ...(task.desktop_fallback && { execution_note: desktopTakeover }),
     approvals: task.approvals_json ? JSON.parse(task.approvals_json) : [],
-    ...(task.tool_results_json && reportMode !== "none" && { tool_results: JSON.parse(task.tool_results_json) }),
+    ...(task.tool_results_json && reportMode !== "none" && directEvidenceFields(task.tool_results_json)),
     ...(turnTaskIds.length > 1 && { shared_turn_task_ids: turnTaskIds }),
     ...reportFields(task.report, reportMode),
     ...(task.state === "reported" && task.report === null && {
@@ -252,12 +262,17 @@ function storeApprovals(taskId, approvals) {
   if (update.changes) taskChanges.emit(taskId);
 }
 
+function serializeDirectEvidence(run) {
+  return JSON.stringify({ version: 1, tool_results: run.toolResults, ...run.evidence });
+}
+
 async function finishDirect(taskId, run) {
-  const { turn, final, toolResults, unsettledTools, error } = await run.done;
+  const { turn, final, unsettledTools, error } = await run.done;
   let state = "dispatch_unknown";
   let detail = null;
+  const report = final && run.withoutAttachmentPaths(final);
   if (turn?.status === "completed") {
-    state = final?.trim() ? "reported" : "no_report";
+    state = report?.trim() ? "reported" : "no_report";
     if (state === "no_report") detail = "Codex 回合已完成，记录中没有最终文字回复。";
     if (unsettledTools) detail = [detail, "收尾窗口内仍有工具项未返回结果。"].filter(Boolean).join(" ");
   } else if (turn?.status === "interrupted") {
@@ -273,7 +288,7 @@ async function finishDirect(taskId, run) {
     database.prepare(`
       UPDATE tasks SET state = 'finishing', report = ?, detail = ?, tool_results_json = ?, approvals_json = NULL
       WHERE id = ? AND writer_pid = ?
-    `).run(state === "reported" ? final : null, detail, toolResults?.length ? JSON.stringify(toolResults) : null, taskId, process.pid);
+    `).run(state === "reported" ? report : null, detail, serializeDirectEvidence(run), taskId, process.pid);
   } finally {
     if (await run.close()) {
       database.prepare(`
@@ -283,28 +298,41 @@ async function finishDirect(taskId, run) {
       directRuns.delete(taskId);
       taskChanges.emit(taskId);
     } else {
-      recordUnclosedWriter(taskId);
+      recordUnconfirmedDirect(taskId, run, "无法确认 Codex 写入进程已退出。");
     }
   }
 }
 
-function recordUnclosedWriter(taskId) {
+function recordUnconfirmedDirect(taskId, run, reason) {
+  const detail = `${reason} 已保留占用。请先退出持锁的桥接进程，再查询原工单，避免重复派单。`;
   database.prepare(`
-    UPDATE tasks SET state = 'dispatch_unknown', detail = ?, dispatch_deadline = NULL, approvals_json = NULL
+    UPDATE tasks SET state = 'dispatch_unknown', detail = ?, tool_results_json = ?, dispatch_deadline = NULL, approvals_json = NULL
     WHERE id = ? AND writer_pid = ?
-  `).run("无法确认 Codex 写入进程已退出，已保留占用。请核对原工单和进程状态，避免重复派单。", taskId, process.pid);
+  `).run(detail, serializeDirectEvidence(run), taskId, process.pid);
   directRuns.delete(taskId);
   taskChanges.emit(taskId);
 }
 
-async function launchDirect(owner, sessionName, task, target, sandbox, approvalPolicy) {
+async function validateDirectModel(directory, options) {
+  if (directory === workspace) return validateModelOverrides(reader, directory, options);
+  const targetReader = new CodexReader(codex, { cwd: directory });
+  try { return await validateModelOverrides(targetReader, directory, options); }
+  finally { await targetReader.close(); }
+}
+
+async function launchDirect(owner, sessionName, task, target, { sandbox, approvalPolicy, model, effort, imagePaths, hasDirectOverrides }) {
   let run;
   try {
+    const checkResumedModel = target.threadId && (model || effort)
+      ? resumed => validateDirectModel(target.directory, { model, effort, resumed }) : undefined;
+    const validatedModel = (model || effort) && !target.threadId
+      ? await validateDirectModel(target.directory, { model, effort }) : undefined;
     assertRunning();
     run = new DirectRun(codex, target.directory, sandbox, approvals => storeApprovals(task.id, approvals));
     directRuns.set(task.id, run);
     const turnId = await run.start({
       threadId: target.threadId, taskId: task.id, message: task.message, sandbox, approvalPolicy,
+      model: validatedModel, effort, imagePaths, checkResumedModel,
       onThread: threadId => database.prepare("UPDATE tasks SET thread_id = ? WHERE id = ? AND writer_pid = ?")
         .run(threadId, task.id, process.pid),
     });
@@ -319,13 +347,19 @@ async function launchDirect(owner, sessionName, task, target, sandbox, approvalP
     return "started";
   } catch (error) {
     if (run && !await run.close()) {
-      recordUnclosedWriter(task.id);
+      recordUnconfirmedDirect(task.id, run, "无法确认 Codex 写入进程已退出。");
+      return "failed";
+    }
+    const source = error.method ? `（${error.method} ${error.code}）` : "";
+    const reason = run ? run.describeFailure(error.message) : error.message;
+    if (run?.turnRequested && !run.rejectedBeforeAcceptance(error)) {
+      recordUnconfirmedDirect(task.id, run, `直连派单未确认${source}：${reason}`);
       return "failed";
     }
     directRuns.delete(task.id);
     if (!stopping && target.threadId && threadHasActiveWriter(error)) {
-      if (sandbox || approvalPolicy) {
-        failBeforeDispatch(owner, sessionName, task, '该 Codex 会话已有写入者。本单要求指定的沙箱或审批策略，未入队。请等原执行结束后重试，或在接受已有会话的权限设置后，去掉覆盖参数并指定 execution_mode: "desktop" 重新派单。');
+      if (hasDirectOverrides) {
+        failBeforeDispatch(owner, sessionName, task, '该 Codex 会话已有写入者。本单含直连专用参数或图片附件，未入队。请等原执行结束后重试。若要另行排队，请先确认可以去掉这些参数和附件，再指定 execution_mode: "desktop"。');
         taskChanges.emit(task.id);
         return "failed";
       }
@@ -335,16 +369,7 @@ async function launchDirect(owner, sessionName, task, target, sandbox, approvalP
       });
       return "fallback";
     }
-    const source = error.method ? `（${error.method}）` : "";
-    const reason = run ? run.describeFailure(error.message) : error.message;
-    if (run?.turnRequested) {
-      const detail = `直连派单未确认${source}：${reason}`;
-      database.prepare(`
-        UPDATE tasks SET state = 'dispatch_unknown', detail = ?, writer_pid = NULL, dispatch_deadline = NULL WHERE id = ?
-      `).run(`${detail} 请查询原工单，避免重复派单。`, task.id);
-    } else {
-      failBeforeDispatch(owner, sessionName, task, `直连未派单${source}：${reason}`);
-    }
+    failBeforeDispatch(owner, sessionName, task, `直连未派单${source}：${reason}`);
     taskChanges.emit(task.id);
     return "failed";
   }
@@ -448,11 +473,16 @@ server.registerTool("submit", {
     execution_mode: z.enum(["direct", "desktop"]).optional(),
     sandbox: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional().describe("直连工单的沙箱覆盖，省略时沿用 Codex 配置。"),
     approval_policy: z.enum(["never", "on-request", "untrusted"]).optional().describe("直连工单的审批策略覆盖。"),
+    model: z.string().trim().min(1).optional().describe("直连模型标识，按工作区或已有会话的实际提供商核对。"),
+    effort: z.string().trim().min(1).optional().describe("直连推理档位，必须受目标模型支持。"),
+    persist_thread_settings: z.boolean().default(false).describe("仅在用户明确同意时设为 true，允许覆盖已有绑定会话后续回合的默认模型或推理档位。"),
+    image_paths: z.array(z.string().min(1)).max(4).optional().describe("直连图片附件的本机绝对路径，支持 PNG、JPEG、WebP，每张最多 10 MiB。"),
     follow_up_task_id: z.string().uuid().optional().describe("补单时传原工单 ID，以核对投递目标。"),
   },
 }, async ({
   prompt, new_chat: newChat, session_name: sessionName = defaultSession, worktree: isolated,
   follow_up_task_id: followUpTaskId, execution_mode: requestedMode, sandbox, approval_policy: approvalPolicy,
+  model, effort, persist_thread_settings: persistThreadSettings, image_paths: imagePaths = [],
 }, context) => {
   assertRunning();
   const owner = conversationOwner(context);
@@ -461,9 +491,14 @@ server.registerTool("submit", {
   if (followUpTaskId) threadId = validateFollowUp(database, owner, followUpTaskId, newChat, sessionName);
   if (threadId && isolated) throw new Error("只能为新会话创建工作树。请选择未绑定的子会话或明确另开会话。");
   const mode = requestedMode ?? (threadId ? binding.execution_mode : defaultMode);
-  if (mode === "desktop" && (sandbox || approvalPolicy)) {
-    throw new Error("桌面模式沿用 Codex App 会话设置。要传 sandbox 或 approval_policy，请指定 execution_mode: \"direct\"。");
+  const hasDirectOverrides = Boolean(sandbox || approvalPolicy || model || effort || imagePaths.length);
+  if (mode === "desktop" && (hasDirectOverrides || persistThreadSettings)) {
+    throw new Error('桌面模式不接受直连覆盖参数或图片附件。请指定 execution_mode: "direct"。');
   }
+  if (threadId && (model || effort) && !persistThreadSettings) {
+    throw new Error("未派单。指定模型或推理档位会改变已绑定会话后续回合的默认设置。请新开独立子会话，或在用户明确同意后传 persist_thread_settings: true。");
+  }
+  if (imagePaths.length) await validateImagePaths(imagePaths);
   const id = randomUUID();
   const worktree = isolated ? await planWorktree(workspace, id) : null;
   const actualWorkspace = threadId ? await readDispatchWorkspace(threadId, binding.workspace, mode) : worktree?.path ?? workspace;
@@ -497,7 +532,7 @@ server.registerTool("submit", {
       return reportStatus(taskById(owner, task.id), null, { new_task_dispatched: false, ...(worktree && { worktree }) });
     }
     if (mode === "direct") {
-      const launch = launchDirect(owner, sessionName, task, target, sandbox, approvalPolicy);
+      const launch = launchDirect(owner, sessionName, task, target, { sandbox, approvalPolicy, model, effort, imagePaths, hasDirectOverrides });
       directLaunches.add(launch);
       let result;
       try { result = await launch; }
@@ -533,15 +568,26 @@ server.registerTool("submit", {
   return reportStatus(taskById(owner, task.id));
 });
 
+function directProgress(task) {
+  const run = connectedDirectRun(task);
+  if (run) return { available: true, ...run.progress, can_steer: true, can_interrupt: true };
+  if (task.execution_mode !== "direct") return { available: false, reason: "desktop_mode" };
+  return { available: false, reason: ongoing.has(task.state) ? "no_active_connection" : "not_running" };
+}
+
 server.registerTool("status", {
-  description: "查询当前 Antigravity 工单的状态。默认只查进度；report_mode=summary 查简短结果，full 才取完整回执。可等待至多 25 秒。",
+  description: "查询当前 Antigravity 工单状态。include_progress=true 查看本进程持有的直连快照；report_mode=summary 查简短结果，full 取完整回执。可等待至多 25 秒。",
   inputSchema: {
     task_id: z.string().uuid().optional(),
     session_name: sessionNameParam,
     wait_seconds: z.number().int().min(0).max(25).optional(),
     report_mode: z.enum(["none", "summary", "full"]).optional(),
+    include_progress: z.boolean().optional(),
   },
-}, async ({ task_id: taskId, session_name: sessionName = defaultSession, wait_seconds: waitSeconds = 0, report_mode: reportMode = "none" }, context) => {
+}, async ({
+  task_id: taskId, session_name: sessionName = defaultSession, wait_seconds: waitSeconds = 0,
+  report_mode: reportMode = "none", include_progress: includeProgress = false,
+}, context) => {
   const owner = conversationOwner(context);
   taskId ??= database.prepare("SELECT id FROM tasks WHERE owner = ? AND session_name = ? ORDER BY rowid DESC LIMIT 1")
     .get(owner, sessionName)?.id;
@@ -556,13 +602,15 @@ server.registerTool("status", {
       bindings: await bindingOverview(owner),
       new_chat_workspace: workspace,
       detail: "目标子会话还没有派单。",
+      ...(includeProgress && { progress: { available: false, reason: "no_task" } }),
     });
   }
   taskInSession(owner, taskId, sessionName);
   await waitForResult(owner, taskId, waitSeconds, 2000, context.signal);
   const binding = await bindingStatus(database, owner, readThread, sessionName);
   const bindings = await bindingOverview(owner);
-  return reportStatus(taskById(owner, taskId), null, { ...binding, bindings }, reportMode);
+  const task = taskById(owner, taskId);
+  return reportStatus(task, null, { ...binding, bindings, ...(includeProgress && { progress: directProgress(task) }) }, reportMode);
 });
 
 server.registerTool("list_tasks", {
@@ -589,6 +637,18 @@ server.registerTool("recent_replies", {
   if (current() !== threadId) throw new Error("读取时绑定已变化，请核对会话后重试。");
   return textReply({ session_name: sessionName, thread_id: threadId, replies });
 });
+
+server.registerTool("list_codex_models", {
+  description: "只读查询当前工作区的 Codex 模型配置和该提供商的模型目录，包含推理档位和服务档位参考。",
+  inputSchema: z.strictObject({ cursor: z.string().optional(), limit: z.number().int().min(1).max(100).default(30) }),
+  annotations: { readOnlyHint: true, openWorldHint: false },
+}, async options => reply(await listCodexModels(reader, workspace, options)));
+
+server.registerTool("list_codex_threads", {
+  description: "从 Codex 本地状态索引只读列出当前工作区未归档的近期会话，按更新时间倒序。返回标题和绑定链接。",
+  inputSchema: z.strictObject({ cursor: z.string().optional(), limit: z.number().int().min(1).max(30).default(10) }),
+  annotations: { readOnlyHint: true, openWorldHint: false },
+}, async options => reply(await listCodexThreads(reader, workspace, options)));
 
 server.registerTool("dismiss", {
   description: "用户明确要求放弃草稿或停止跟踪时使用。仅停止本地跟踪，不代表 Codex App 已撤回执行。",
@@ -629,12 +689,19 @@ server.registerTool("resume_draft", {
   return reportStatus(taskById(owner, id), null, { new_task_dispatched: false });
 });
 
+function connectedDirectRun(task) {
+  if (stopping || task.execution_mode !== "direct" || task.writer_pid !== process.pid || !task.turn_id) return null;
+  const run = directRuns.get(task.id);
+  if (!run?.finished || run.turnId !== task.turn_id || run.completed || run.closing || run.connectionError) return null;
+  return run;
+}
+
 function activeDirectRun(owner, taskId) {
   assertRunning();
   const task = taskById(owner, taskId);
   if (!task) throw new Error("当前 Antigravity 对话没有这条桥接任务。");
-  const run = directRuns.get(taskId);
-  if (!task.turn_id || task.execution_mode !== "direct" || !run?.finished || run.completed) {
+  const run = connectedDirectRun(task);
+  if (!run) {
     throw new Error("当前桥接没有这张工单正在运行的直连回合。请先查询工单状态。");
   }
   return run;

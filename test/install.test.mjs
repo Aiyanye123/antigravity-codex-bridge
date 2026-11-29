@@ -20,7 +20,7 @@ const json = file => JSON.parse(readFileSync(file, "utf8"));
 const writeJson = (file, value) => writeFileSync(file, JSON.stringify(value));
 const sha512 = value => createHash("sha512").update(value, "utf8").digest("hex");
 const tools = ["bind", "unbind", "submit", "steer", "interrupt", "approve", "resume_draft", "dismiss",
-  "list_tasks", "recent_replies", "status", "watch"];
+  "list_tasks", "recent_replies", "list_codex_models", "list_codex_threads", "status", "watch"];
 const validQueue = 'console.log("--thread <id> --message <text>");';
 const validServer = 'console.log("--listen <url>");';
 

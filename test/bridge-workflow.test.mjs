@@ -309,19 +309,123 @@ test("history reads retry transient failures, stop at three attempts, and retain
 
 test("failed initialize is discarded and next call starts a fresh reader with bounded stderr diagnostics", async () => {
   let starts = 0;
-  const reader = new core.CodexReader("unused", (_, __, options) => {
+  const reader = new core.CodexReader("unused", { spawnProcess(_, __, options) {
     const fail = starts++ === 0;
     const body = fail
       ? 'process.stderr.write("x".repeat(4000)+"TAIL", () => setTimeout(() => console.log(JSON.stringify({id:m.id,error:{message:"init refused"}})),40));'
       : 'console.log(JSON.stringify({id:m.id,result:{ok:true}}));';
     return spawn(process.execPath, ["-e", 'require("node:readline").createInterface({input:process.stdin}).on("line",l=>{const m=JSON.parse(l);if(m.id){'+body+'}});'], options);
-  });
+  } });
   try {
     await assert.rejects(reader.read("thread/read", {}), err => /init refused/.test(err.message) && /TAIL/.test(err.message) && err.message.length < 1200);
     assert.equal(reader.server, null);
     assert.deepEqual(await reader.read("thread/read", {}), { ok: true });
     assert.equal(starts, 2);
   } finally { await reader.close(); }
+});
+
+test("packaged MCP lists workspace Codex models and indexed threads with bounded, private output", async () => {
+  const workspace = path.join(scratch, "discovery workspace");
+  mkdirSync(workspace);
+  const thread = randomUUID();
+  const older = randomUUID();
+  const hidden = randomUUID();
+  const program = `
+    const core = require("./core.cjs");
+    const assert = require("node:assert/strict");
+    const { workspace, thread, older, hidden, otherWorkspace } = ${JSON.stringify({ workspace, thread, older, hidden, otherWorkspace: scratch })};
+    let configs = 0;
+    core.CodexReader = class {
+      constructor(_codex, { cwd }) { assert.equal(cwd, workspace); }
+      close() {}
+      async read(method, params) {
+        if (method === "config/read") {
+          assert.deepEqual(params, { cwd: workspace });
+          configs++;
+          if (configs === 3) return { config: {} };
+          if (configs === 4) throw new Error("workspace config unreadable");
+          return { config: { model_provider: "project-provider", model: "project-model", model_reasoning_effort: "high" }, origins: {} };
+        }
+        if (method === "model/list") {
+          const expected = configs === 3 ? { limit: 30 } : { modelProvider: "project-provider", limit: 30 };
+          if (configs === 2) {
+            assert.deepEqual(params, { ...expected, limit: 100, cursor: "model-page" });
+            return { data: [], nextCursor: null };
+          }
+          assert.deepEqual(params, { ...expected, cursor: undefined });
+          if (configs === 3) return { data: [], nextCursor: null };
+          if (configs === 5) throw new Error("provider catalog unavailable");
+          assert.equal(configs, 1);
+          return { data: [{ id: "id-1", model: "project-model", displayName: "Project Model", isDefault: false,
+            inputModalities: ["text", "image"], defaultReasoningEffort: "medium", upgrade: "omitted",
+            supportedReasoningEfforts: [{ reasoningEffort: "high", description: "Detailed" }], defaultServiceTier: "priority",
+            serviceTiers: [{ id: "priority", name: "Priority", description: "Faster" }] }], nextCursor: "model-page" };
+        }
+        assert.equal(method, "thread/list");
+        const expected = { cwd: workspace, archived: false, sortKey: "updated_at", sortDirection: "desc",
+          sourceKinds: ["cli", "vscode", "appServer", "unknown"], modelProviders: [], useStateDbOnly: true, currentAccountOnly: true };
+        if (params.cursor === "no-index") {
+          assert.deepEqual(params, { ...expected, limit: 10, cursor: "no-index" });
+          throw new Error("state DB unavailable for filtered thread listing");
+        }
+        if (params.cursor === "thread-page") {
+          assert.deepEqual(params, { ...expected, limit: 30, cursor: "thread-page" });
+          return { nextCursor: null, data: [{ id: older, cwd: workspace, name: null, updatedAt: 1699999999, source: "mcp" }] };
+        }
+        assert.deepEqual(params, { ...expected, limit: 10, cursor: undefined });
+        return { nextCursor: "thread-page", data: [
+          { id: thread, cwd: workspace, name: " Title\\r\\n " + "文".repeat(140), updatedAt: 1700000000,
+            source: { custom: "private origin" }, preview: "private prompt", path: "private rollout", gitInfo: { sha: "private git" } },
+          { id: hidden, cwd: otherWorkspace, preview: "out of scope" },
+        ] };
+      }
+    };
+    process.argv = ["node", "mcp", workspace, ":memory:", "unused"];
+    require("./mcp.cjs");
+  `;
+  const client = new Client({ name: "discovery-test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
+  const invoke = (name, args = {}) => client.callTool({ name, arguments: args });
+  const call = async (name, args) => {
+    const result = await invoke(name, args);
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return result.structuredContent;
+  };
+  const expectError = async (name, args, pattern) => {
+    const result = await invoke(name, args);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, pattern);
+  };
+  const models = "list_codex_models";
+  const threads = "list_codex_threads";
+  try {
+    const tools = (await client.listTools()).tools;
+    for (const name of [models, threads]) {
+      assert.deepEqual(tools.find(tool => tool.name === name)?.annotations, { readOnlyHint: true, openWorldHint: false });
+    }
+    const configured = { model_provider: "project-provider", model: "project-model", reasoning_effort: "high" };
+    assert.deepEqual(await call(models), { workspace, configured, next_cursor: "model-page", models: [{
+      id: "id-1", model: "project-model", display_name: "Project Model", is_default: false, input_modalities: ["text", "image"],
+      default_reasoning_effort: "medium", supported_reasoning_efforts: [{ reasoning_effort: "high", description: "Detailed" }],
+      default_service_tier: "priority", service_tiers: [{ id: "priority", name: "Priority", description: "Faster" }],
+    }] });
+    assert.deepEqual(await call(models, { limit: 100, cursor: "model-page" }), { workspace, configured, models: [], next_cursor: null });
+    assert.deepEqual((await call(models)).configured, { model_provider: null, model: null, reasoning_effort: null });
+    await expectError(models, {}, /config\/read.*workspace config unreadable/);
+    await expectError(models, {}, /model\/list.*provider catalog unavailable/);
+    await expectError(models, { limit: 101 }, /limit/);
+
+    assert.deepEqual(await call(threads), { workspace, next_cursor: "thread-page", threads: [{
+      thread_id: thread, name: "Title " + "文".repeat(113) + "…", updated_at: "2023-11-14T22:13:20.000Z",
+      source: "custom", thread_url: `codex://threads/${thread}`,
+    }] });
+    assert.deepEqual(await call(threads, { limit: 30, cursor: "thread-page" }), { workspace, next_cursor: null, threads: [{
+      thread_id: older, name: null, updated_at: "2023-11-14T22:13:19.000Z", source: "app_server", thread_url: `codex://threads/${older}`,
+    }] });
+    await expectError(threads, { cwd: scratch }, /cwd/);
+    await expectError(threads, { limit: 31 }, /limit/);
+    await expectError(threads, { cursor: "no-index" }, /Codex 状态索引.*state DB unavailable/);
+  } finally { await client.close(); }
 });
 
 test("MCP submit, resume, list, dismiss and watch use the original draft without another dispatch", async () => {
@@ -574,6 +678,261 @@ test("MCP submit keeps direct bindings and handles unreadable or desktop-owned t
     assert.equal(task.state, "interrupted");
     assert.equal(task.writer_pid, null);
   } finally { shutdownDb.close(); }
+});
+
+test("packaged MCP submits direct overrides and native images with admission safeguards", async () => {
+  const statePath = path.join(scratch, "direct-admission.sqlite");
+  const workspace = path.join(scratch, "admission-workspace");
+  const boundWorkspace = path.join(scratch, "bound-workspace");
+  mkdirSync(workspace);
+  mkdirSync(boundWorkspace);
+  const image = path.join(scratch, "attachment.png");
+  const invalidImage = path.join(scratch, "invalid.png");
+  writeFileSync(image, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+x0YQAAAAASUVORK5CYII=", "base64"));
+  writeFileSync(invalidImage, "plain text");
+  const existing = randomUUID();
+  const locked = randomUUID();
+  const db = core.openDatabase(statePath);
+  core.saveBinding(db, "owner", "existing", existing, null, boundWorkspace, null, "direct");
+  core.saveBinding(db, "owner", "locked", locked, null, workspace, null, "direct");
+  const fixture = JSON.stringify({ workspace, boundWorkspace, statePath, image, existing, locked });
+  const codex = `
+    const { image, existing, locked, workspace, boundWorkspace } = ${fixture};
+    const assert = require("node:assert/strict");
+    const { randomUUID } = require("node:crypto");
+    const send = value => console.log(JSON.stringify(value));
+    require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialized") return;
+      if (method === "initialize") return send({ id, result: {} });
+      if (method === "thread/start") return send({ id, result: { thread: { id: randomUUID() } } });
+      if (method === "thread/resume") {
+        if (params.threadId === locked) return send({ id, error: { code: -32600, message: "thread already has an active writer" } });
+        assert.equal(process.cwd(), boundWorkspace);
+        return send({ id, result: { thread: { id: existing }, model: "thread-model", modelProvider: "thread-provider" } });
+      }
+      assert.equal(method, "turn/start");
+      const text = params.input[0].text;
+      assert.ok(text.startsWith("[AGY Codex task: " + params.clientUserMessageId + "]"));
+      assert.ok(!text.includes(image));
+      const turn = { id: randomUUID(), status: "completed", items: [] };
+      const started = { method: "turn/started", params: { threadId: params.threadId, turn } };
+      if (text.includes("RPC refusal")) {
+        if (text.includes("after admission")) {
+          send(started);
+          const emit = (method, fields) => send({ method, params: { threadId: params.threadId, turnId: turn.id, ...fields } });
+          emit("item/completed", { item: { id: "cmd", type: "commandExecution", status: "completed", command: "git status", exitCode: 0 } });
+          emit("item/completed", { item: { id: "patch", type: "fileChange", status: "completed", changes: [{ path: "early.txt", kind: { type: "add" } }] } });
+          emit("model/rerouted", { fromModel: "thread-model", toModel: "other-model", reason: "highRiskCyberActivity" });
+        }
+        const message = "request refused" + (params.input[1] ? " " + params.input[1].path : "");
+        return send({ id, error: { code: -32600, message, data: { reason: "fixture" } } });
+      }
+      if (params.threadId === existing) {
+        assert.equal(params.model, text.includes("explicit model") ? "thread-model" : undefined);
+        assert.equal(params.effort, "thread-only");
+        assert.equal(params.input.length, 1);
+      } else {
+        assert.equal(process.cwd(), workspace);
+        assert.equal(params.model, "workspace-model");
+        assert.equal(params.effort, "high");
+        assert.deepEqual(params.input.slice(1), [{ type: "localImage", path: image }]);
+      }
+      send(started);
+      send({ id, result: { turn } });
+      send({ method: "turn/completed", params: { threadId: params.threadId, turn } });
+    });
+  `;
+  const program = `
+    const childProcess = require("node:child_process");
+    const { spawn } = childProcess;
+    childProcess.spawn = (_, __, options) => spawn(process.execPath, ["-e", ${JSON.stringify(codex)}], options);
+    const { workspace, boundWorkspace, statePath, existing } = ${fixture};
+    const assert = require("node:assert/strict");
+    const core = require("./core.cjs");
+    core.CodexReader = class {
+      constructor(_, { cwd }) { this.cwd = cwd; }
+      close() {}
+      async read(method, params) {
+        if (method === "thread/read") return { thread: { id: params.threadId, cwd: params.threadId === existing ? boundWorkspace : workspace } };
+        const bound = this.cwd === boundWorkspace;
+        if (method === "config/read") {
+          assert.equal(params.cwd, this.cwd);
+          return { config: { model_provider: "workspace-provider", model: "workspace-model" } };
+        }
+        assert.equal(method, "model/list");
+        assert.equal(params.modelProvider, bound ? "thread-provider" : "workspace-provider");
+        return { data: [{ id: bound ? "thread-alias" : "workspace-model", model: bound ? "thread-model" : "workspace-model",
+          supportedReasoningEfforts: [{ reasoningEffort: bound ? "thread-only" : "high" }] }] };
+      }
+    };
+    core.queueTask = async () => { throw new Error("unexpected desktop fallback"); };
+    process.argv = ["node", "mcp", workspace, statePath, "mock-codex", "direct"];
+    require("./mcp.cjs");
+  `;
+  const client = new Client({ name: "direct-admission-test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
+  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  async function watch(task) {
+    const result = await invoke("watch", { session_name: task.session_name, task_id: task.task_id });
+    return JSON.parse(result.content[0].text);
+  }
+  async function submit(options, expectedError) {
+    const result = await invoke("submit", { prompt: "task", ...options });
+    if (expectedError) {
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, expectedError);
+      return;
+    }
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return result.structuredContent;
+  }
+  try {
+    await submit({ session_name: "existing", effort: "thread-only" }, /未派单.*persist_thread_settings/);
+    await submit({ execution_mode: "desktop", model: "workspace-model" }, /桌面模式.*direct/);
+    await submit({ image_paths: [invalidImage] }, /未派单.*文件头/);
+    assert.match((await submit({ model: "missing-model" })).detail, /未派单.*找不到 missing-model/);
+    assert.match((await submit({ model: "workspace-model", effort: "thread-only" })).detail, /未派单.*不支持推理档位/);
+    const first = await submit({ model: "workspace-model", effort: "high", image_paths: [image] });
+    assert.equal((await watch(first)).state, "no_report");
+    const resumed = await submit({ session_name: "existing", effort: "thread-only", persist_thread_settings: true });
+    assert.equal((await watch(resumed)).state, "no_report");
+    const changed = await submit({ session_name: "existing", prompt: "explicit model", model: "thread-alias", effort: "thread-only", persist_thread_settings: true });
+    assert.equal((await watch(changed)).state, "no_report");
+    const wrongProvider = await submit({ session_name: "existing", model: "workspace-model", persist_thread_settings: true });
+    assert.equal(wrongProvider.state, "dispatch_failed");
+    assert.match(wrongProvider.detail, /找不到 workspace-model/);
+    const conflict = await submit({ session_name: "locked", image_paths: [image] });
+    assert.equal(conflict.state, "dispatch_failed");
+    assert.equal(conflict.desktop_fallback, false);
+    assert.match(conflict.detail, /已有写入者.*未入队/);
+    const refused = await submit({ session_name: "existing", new_chat: true, prompt: "RPC refusal", image_paths: [image] });
+    assert.equal(refused.state, "dispatch_failed");
+    assert.match(refused.detail, /turn\/start -32600.*request refused/);
+    assert.ok(!refused.detail.includes(image));
+    assert.equal(core.getBinding(db, "owner", "existing").thread_id, existing);
+    const uncertain = await submit({ session_name: "existing", prompt: "RPC refusal after admission" });
+    assert.equal(uncertain.state, "dispatch_unknown");
+    assert.match(uncertain.detail, /请先退出持锁的桥接进程，再查询原工单/);
+    const stored = id => db.prepare("SELECT writer_pid, tool_results_json FROM tasks WHERE id = ?").get(id);
+    assert.equal(stored(refused.task_id).writer_pid, null);
+    const retained = stored(uncertain.task_id);
+    assert.ok(retained.writer_pid);
+    const evidence = JSON.parse(retained.tool_results_json);
+    assert.equal(evidence.tool_results[0].command, "git status");
+    assert.deepEqual(evidence.changed_files.entries, [{ path: "early.txt", kind: "add" }]);
+    assert.equal(evidence.model_reroutes.entries[0].to_model, "other-model");
+  } finally {
+    await client.close();
+    db.close();
+  }
+});
+
+test("packaged MCP exposes live direct progress and keeps bounded terminal evidence", async () => {
+  const statePath = path.join(scratch, "direct-progress.sqlite");
+  const db = core.openDatabase(statePath);
+  const legacy = insertTask(db, "reported");
+  const legacyTools = [{ command: "git status", output: "old result" }];
+  db.prepare("UPDATE tasks SET tool_results_json = ? WHERE id = ?").run(JSON.stringify(legacyTools), legacy);
+  db.close();
+
+  const codex = `
+    const { randomUUID } = require("node:crypto");
+    const threadId = randomUUID();
+    const turnId = randomUUID();
+    const send = value => console.log(JSON.stringify(value));
+    const emit = (method, params) => send({ method, params: { threadId, turnId, ...params } });
+    const move = { path: "old.txt", kind: { type: "update", move_path: "new.txt" }, diff: "private diff" };
+    const patch = { id: "patch", type: "fileChange", changes: [move, move] };
+    const failed = { ...patch, id: "failed", changes: [{ path: "failed.txt", kind: { type: "add" }, diff: "failed patch" }] };
+    const command = { id: "command", type: "commandExecution", command: "git status" };
+    require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialized") return;
+      if (method === "initialize") return send({ id, result: {} });
+      if (method === "thread/start") return send({ id, result: { thread: { id: threadId } } });
+      if (method === "turn/start") return send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
+      if (method !== "turn/steer" || params.expectedTurnId !== turnId) throw new Error("unexpected RPC " + method);
+      if (params.input[0].text === "emit progress") {
+        emit("turn/plan/updated", { explanation: "Check files", plan: [{ step: "Inspect changes", status: "inProgress" }] });
+        emit("thread/tokenUsage/updated", { tokenUsage: { total: { totalTokens: 90 }, last: { totalTokens: 30 }, modelContextWindow: 2048 } });
+        emit("model/rerouted", { fromModel: "requested", toModel: "other-turn", reason: "ignored", turnId: "not-this-turn" });
+        emit("model/rerouted", { fromModel: "requested", toModel: "routed", reason: "highRiskCyberActivity" });
+        emit("item/started", { item: { ...patch, status: "inProgress" } });
+        emit("item/completed", { item: { ...patch, status: "completed" } });
+        emit("item/completed", { item: { ...failed, status: "failed" } });
+        emit("item/started", { item: { ...command, status: "inProgress" } });
+        return send({ id, result: { turnId } });
+      }
+      send({ id, result: { turnId } });
+      emit("item/completed", { item: { ...command, status: "completed", aggregatedOutput: "clean", exitCode: 0 } });
+      if (params.input[0].text === "disconnect") return process.stdout.write("", () => process.exit(0));
+      emit("turn/completed", { turn: { id: turnId, status: "completed", items: [] } });
+    });
+  `;
+  const program = `
+    const childProcess = require("node:child_process");
+    const { spawn } = childProcess;
+    childProcess.spawn = (_, __, options) => spawn(process.execPath, ["-e", ${JSON.stringify(codex)}], options);
+    const core = require("./core.cjs");
+    const workspace = ${JSON.stringify(scratch)};
+    core.CodexReader = class { close() {} async read(method, { threadId }) {
+      if (method === "thread/turns/list") return { data: [] };
+      return { thread: { id: threadId, cwd: workspace } };
+    } };
+    process.argv = ["node", "mcp", workspace, ${JSON.stringify(statePath)}, "mock-codex", "direct"];
+    require("./mcp.cjs");
+  `;
+  const client = new Client({ name: "direct-progress-test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
+  const call = async (name, args) => {
+    const result = await client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return result.structuredContent ?? JSON.parse(result.content[0].text);
+  };
+  let waiting;
+  try {
+    const { task_id } = await call("submit", { prompt: "progress fixture" });
+    waiting = call("watch", { task_id });
+    await call("steer", { task_id, prompt: "emit progress" });
+    const { progress } = await call("status", { task_id, include_progress: true });
+    assert.equal(progress.available, true);
+    assert.equal(progress.can_steer, true);
+    assert.equal(progress.can_interrupt, true);
+    assert.deepEqual(progress.plan, { explanation: "Check files", steps: [{ step: "Inspect changes", status: "inProgress" }], truncated: false });
+    assert.deepEqual(progress.active_operations, [{ type: "commandExecution", summary: "git status" }]);
+    assert.deepEqual(progress.token_usage, { total: { total_tokens: 90 }, last: { total_tokens: 30 }, model_context_window: 2048 });
+    assert.equal(new Date(progress.updated_at).toISOString(), progress.updated_at);
+    assert.equal((await call("watch", { task_id })).watch_state, "already_watching");
+
+    await call("steer", { task_id, prompt: "finish" });
+    const receipt = await waiting;
+    const saved = await call("status", { task_id, include_progress: true, report_mode: "full" });
+    assert.deepEqual(saved.progress, { available: false, reason: "not_running" });
+    const changed = { source: "codex_file_change", entries: [{ path: "old.txt", kind: "update", move_path: "new.txt" }], truncated: false };
+    const rerouted = { entries: [{ from_model: "requested", to_model: "routed", reason: "highRiskCyberActivity" }], truncated: false };
+    for (const result of [progress, receipt, saved]) {
+      assert.deepEqual(result.changed_files, changed);
+      assert.deepEqual(result.model_reroutes, rerouted);
+    }
+    assert.deepEqual(saved.tool_results, [{ command: "git status", status: "completed", exit_code: 0, output: "clean" }]);
+    const old = await call("status", { task_id: legacy, report_mode: "summary" });
+    assert.deepEqual(old.tool_results, legacyTools);
+    assert.equal(old.changed_files, undefined);
+
+    const { task_id: disconnected } = await call("submit", { prompt: "disconnect fixture", new_chat: true });
+    await call("steer", { task_id: disconnected, prompt: "emit progress" });
+    await call("steer", { task_id: disconnected, prompt: "disconnect" });
+    await call("watch", { task_id: disconnected });
+    const partial = await call("status", { task_id: disconnected, report_mode: "summary" });
+    assert.equal(partial.state, "dispatch_unknown");
+    for (const field of ["tool_results", "changed_files", "model_reroutes"]) {
+      assert.deepEqual(partial[field], saved[field]);
+    }
+  } finally {
+    await client.close();
+    await waiting?.catch(() => {});
+  }
 });
 
 test("packaged MCP creates a worktree draft and binds a chat in the linked worktree", async () => {

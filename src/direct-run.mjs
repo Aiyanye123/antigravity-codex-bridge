@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import core from "../core.cjs";
-import { finalMessage, excerpt } from "./receipt.mjs";
+import { finalMessage, excerpt, redactAttachmentPaths } from "./receipt.mjs";
 
 const { childLifecycle } = core;
 
@@ -12,8 +12,21 @@ const requestTypes = new Map([
   ["item/tool/requestUserInput", "user_input"],
 ]);
 const toolTypes = new Set(["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall"]);
+const patchKinds = new Set(["add", "delete", "update"]);
 const decisions = ["accept", "decline", "cancel"];
 const textInput = text => [{ type: "text", text, text_elements: [] }];
+
+function tokenCounts(counts) {
+  if (!counts) return null;
+  return {
+    total_tokens: counts.totalTokens,
+    input_tokens: counts.inputTokens,
+    cached_input_tokens: counts.cachedInputTokens,
+    cache_write_input_tokens: counts.cacheWriteInputTokens,
+    output_tokens: counts.outputTokens,
+    reasoning_output_tokens: counts.reasoningOutputTokens,
+  };
+}
 
 function withTimeout(promise, ms, message) {
   let timer;
@@ -27,6 +40,15 @@ export function threadHasActiveWriter(error) {
   return error.method === "thread/resume" && error.code === -32600 && /already has an active writer/i.test(error.message);
 }
 
+class CodexRpcError extends Error {
+  constructor(method, { message, code, data }) {
+    super(message);
+    this.method = method;
+    this.code = code;
+    this.data = data;
+  }
+}
+
 export class DirectRun {
   constructor(codex, cwd, sandbox, onApprovalsChanged) {
     this.cwd = cwd;
@@ -36,6 +58,12 @@ export class DirectRun {
     this.pending = new Map();
     this.tools = new Map();
     this.toolResults = [];
+    this.plan = null;
+    this.tokenUsage = null;
+    this.changedFiles = new Map();
+    this.changedFilesTruncated = false;
+    this.modelReroutes = [];
+    this.modelReroutesTruncated = false;
     this.final = null;
     this.stderr = "";
     const args = ["app-server", "--listen", "stdio://"];
@@ -74,9 +102,13 @@ export class DirectRun {
   }
 
   describeFailure(message) {
-    const tail = this.stderr.trim();
-    const reason = excerpt(message, 500);
+    const tail = this.withoutAttachmentPaths(this.stderr).trim();
+    const reason = excerpt(this.withoutAttachmentPaths(message), 500);
     return tail ? `${reason} (stderr: ${tail})` : reason;
+  }
+
+  withoutAttachmentPaths(text) {
+    return redactAttachmentPaths(text, this.imagePaths ?? []);
   }
 
   send(message) {
@@ -91,11 +123,13 @@ export class DirectRun {
     const response = new Promise((resolve, reject) => {
       this.requests.set(id, { method, resolve, reject });
       this.send({ id, method, params });
+      if (method === "turn/start") this.turnRequested = true;
     });
     return withTimeout(response, 15000, `Codex ${method} 响应超时。`).finally(() => this.requests.delete(id));
   }
 
-  async start({ threadId, taskId, message, sandbox, approvalPolicy, onThread }) {
+  async start({ threadId, taskId, message, sandbox, approvalPolicy, model, effort, imagePaths, checkResumedModel, onThread }) {
+    this.imagePaths = imagePaths;
     await this.request("initialize", {
       clientInfo: { name: "agy_codex_bridge_direct", version: "0.1.0" },
       capabilities: { experimentalApi: true },
@@ -105,17 +139,23 @@ export class DirectRun {
     const response = threadId
       ? await this.request("thread/resume", { threadId, excludeTurns: true, ...config })
       : await this.request("thread/start", { cwd: this.cwd, ...config });
-    if (this.stopping) throw new Error("桥接正在关闭，未提交 Codex 回合。");
-    this.threadId = response.thread?.id;
+    this.threadId = response?.thread?.id;
     if (!this.threadId || (threadId && this.threadId !== threadId)) throw new Error("Codex 返回了无效的执行线程。");
+    const turnModel = checkResumedModel ? await checkResumedModel(response) : model;
+    if (this.stopping) throw new Error("桥接正在关闭，未提交 Codex 回合。");
     onThread(this.threadId);
-    this.turnRequested = true;
     const started = await this.request("turn/start", {
-      threadId: this.threadId, input: textInput(message), clientUserMessageId: taskId,
+      threadId: this.threadId, model: turnModel, effort, clientUserMessageId: taskId,
+      input: [...textInput(message), ...imagePaths.map(path => ({ type: "localImage", path }))],
     });
-    if (!started.turn?.id || (this.turnId && this.turnId !== started.turn.id)) throw new Error("Codex 返回了无效的执行回合。");
+    if (!started?.turn?.id || (this.turnId && this.turnId !== started.turn.id)) throw new Error("Codex 返回了无效的执行回合。");
     this.turnId = started.turn.id;
+    this.progressUpdatedAt ??= new Date().toISOString();
     return this.turnId;
+  }
+
+  rejectedBeforeAcceptance(error) {
+    return error instanceof CodexRpcError && error.method === "turn/start" && !this.turnId;
   }
 
   receive(message) {
@@ -123,8 +163,13 @@ export class DirectRun {
     if (!method) {
       const request = this.requests.get(id);
       if (!request) return;
-      if (error) request.reject(Object.assign(new Error(error.message), { code: error.code, method: request.method }));
-      else request.resolve(result);
+      if (!Object.hasOwn(message, "result") && Number.isInteger(error?.code) && typeof error.message === "string") {
+        request.reject(new CodexRpcError(request.method, error));
+      } else if (!Object.hasOwn(message, "error") && Object.hasOwn(message, "result")) {
+        request.resolve(result);
+      } else {
+        request.reject(new Error(`Codex 返回了不一致的 ${request.method} 响应。`));
+      }
       return;
     }
     const ownThread = this.turnRequested && params.threadId === this.threadId;
@@ -150,6 +195,7 @@ export class DirectRun {
       return;
     }
     if (!this.turnId || this.turnId !== turnId) return;
+    this.recordProgress(method, params);
     const item = params.item;
     if (method === "item/started" && toolTypes.has(item?.type)) this.tools.set(item.id, item);
     if (method === "item/completed") {
@@ -173,11 +219,92 @@ export class DirectRun {
     }
   }
 
+  recordProgress(method, params) {
+    switch (method) {
+      case "turn/plan/updated": {
+        const { explanation, plan = [] } = params;
+        const steps = plan.slice(0, 8);
+        this.plan = {
+          explanation: explanation ? excerpt(explanation, 240) : null,
+          steps: steps.map(({ step, status }) => ({ step: excerpt(step, 120), status })),
+          truncated: (explanation?.length ?? 0) > 240 || steps.length < plan.length || steps.some(({ step }) => step.length > 120),
+        };
+        break;
+      }
+      case "thread/tokenUsage/updated": {
+        if (!params.tokenUsage) return;
+        const { total, last, modelContextWindow } = params.tokenUsage;
+        this.tokenUsage = { total: tokenCounts(total), last: tokenCounts(last), model_context_window: modelContextWindow ?? null };
+        break;
+      }
+      case "model/rerouted": {
+        const { fromModel, toModel, reason } = params;
+        const fields = [fromModel, toModel, reason];
+        if (fields.some(value => typeof value !== "string")) return;
+        if (this.modelReroutes.length === 8) {
+          this.modelReroutesTruncated = true;
+        } else {
+          this.modelReroutesTruncated ||= fields.some(value => value.length > 100);
+          this.modelReroutes.push({ from_model: excerpt(fromModel, 100), to_model: excerpt(toModel, 100), reason: excerpt(reason, 100) });
+        }
+        break;
+      }
+      case "item/started":
+        break;
+      case "item/completed":
+        if (params.item?.type === "fileChange" && params.item.status === "completed") this.recordPatchFiles(params.item.changes ?? []);
+        break;
+      default:
+        return;
+    }
+    this.progressUpdatedAt = new Date().toISOString();
+  }
+
+  recordPatchFiles(changes) {
+    for (const { path, kind } of changes) {
+      if (!path || !patchKinds.has(kind?.type)) continue;
+      const movePath = kind.type === "update" ? kind.move_path : null;
+      if (path.length > 512 || (movePath?.length ?? 0) > 512) {
+        this.changedFilesTruncated = true;
+        continue;
+      }
+      const entry = { path, kind: kind.type, ...(movePath && { move_path: movePath }) };
+      const key = JSON.stringify(entry);
+      if (this.changedFiles.has(key)) continue;
+      if (this.changedFiles.size === 30) {
+        this.changedFilesTruncated = true;
+        return;
+      }
+      this.changedFiles.set(key, entry);
+    }
+  }
+
+  get evidence() {
+    return {
+      changed_files: { source: "codex_file_change", entries: [...this.changedFiles.values()], truncated: this.changedFilesTruncated },
+      model_reroutes: { entries: this.modelReroutes, truncated: this.modelReroutesTruncated },
+    };
+  }
+
+  get progress() {
+    const operations = [];
+    for (const item of this.tools.values()) {
+      if (operations.length === 8) break;
+      const summary = item.type === "fileChange" ? `${item.changes?.length ?? 0} 个文件`
+        : item.command ?? item.tool ?? null;
+      operations.push({ type: item.type, summary: summary && excerpt(this.withoutAttachmentPaths(summary), 80) });
+    }
+    return {
+      plan: this.plan, active_operations: operations, active_operations_truncated: this.tools.size > operations.length,
+      token_usage: this.tokenUsage, updated_at: this.progressUpdatedAt, ...this.evidence,
+    };
+  }
+
   finish() {
     clearTimeout(this.settle);
     const turn = this.completed;
     const final = this.final ?? finalMessage({ items: turn.items ?? [] })?.text;
-    this.resolveDone({ turn, final, toolResults: this.toolResults, unsettledTools: this.tools.size });
+    this.resolveDone({ turn, final, unsettledTools: this.tools.size });
   }
 
   addApproval(id, method, params) {

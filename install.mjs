@@ -10,7 +10,7 @@ const script = fileURLToPath(import.meta.url);
 const root = path.dirname(script);
 const warningFlag = "--disable-warning=ExperimentalWarning";
 const toolNames = ["bind", "unbind", "submit", "steer", "interrupt", "approve", "resume_draft", "dismiss",
-  "list_tasks", "recent_replies", "status", "watch"];
+  "list_tasks", "recent_replies", "list_codex_models", "list_codex_threads", "status", "watch"];
 const windows = process.platform === "win32";
 const usage = `Usage: node install.mjs [--global | --workspace <path>]
                         [--state-directory <path>] [--default-mode <desktop|direct>]`;

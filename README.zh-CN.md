@@ -104,9 +104,15 @@ Gemini 确认绑定和工作目录后，你就可以在 Antigravity 提任务。
 
 要切到直连，可以让 Antigravity「用直连模式执行」。`submit` 会传入 `execution_mode: "direct"`，立即向新会话或已绑定会话派单。同一绑定后续沿用直连。要切回桌面，要求使用桌面模式，派单时传 `execution_mode: "desktop"`。
 
-直连默认沿用本机 Codex 设置，可以按工单指定 `sandbox` 或 `approval_policy`。桌面派单会拒绝这两个覆盖参数，沿用 App 会话设置。Windows 上显式指定只读或工作区可写时，该执行进程使用 MXC。保持 Antigravity 对话打开，以便收到审批请求和最终回执。你可以要求 Gemini 纠偏或中断进行中的直连回合。Codex 请求审批或输入时，Gemini 会展示具体请求，取得你的决定后用 `approve` 回传，再继续等待。
+直连默认沿用本机 Codex 设置，可以按工单指定 `sandbox` 或 `approval_policy`。Windows 上显式指定只读或工作区可写时，该执行进程使用 MXC。保持 Antigravity 对话打开，以便收到审批请求和最终回执。你可以要求 Gemini 纠偏或中断进行中的直连回合。Codex 请求审批或输入时，Gemini 会展示具体请求，取得你的决定后用 `approve` 回传，再继续等待。
 
-直连回合结束后会释放写入连接。在 Codex App 点开该会话时，桌面端可能占用写入锁。下一张普通直连工单遇到占锁时会自动入队一次并切换绑定模式，沿用已有会话的权限。显式指定沙箱或审批策略的工单会返回冲突，由你决定是否另行排队。
+直连工单可以指定 `model` 和 `effort`。新会话按实际派单目录的 Codex 模型目录核对，已有会话按恢复后返回的实际提供商核对。设置从回合开始生效，并成为该会话的默认值。已有会话需用 `persist_thread_settings: true` 明确确认。想保留当前会话的默认值，可以另开独立子会话。
+
+直连回合结束后会释放写入连接。在 Codex App 点开该会话时，桌面端可能占用写入锁。普通直连工单遇到占锁时可自动入队一次，沿用已有会话设置。显式指定沙箱、审批策略、模型、推理档位或图片附件的工单会返回冲突并停止派发。桌面模式沿用 App 设置，拒绝直连专用参数和图片附件。
+
+正在运行的直连工单可用 `status` 加 `include_progress: true` 按需查看简短计划、当前操作、补丁记录、用量和模型改派。`can_steer` 与 `can_interrupt` 表示当前桥接能否发送纠偏或中断请求。连接不可用时会说明原因。普通进度更新期间，`watch` 继续等待。
+
+`watch` 的终态回执和 `status` 的 `report_mode: "summary"` 或 `"full"` 可读取 `changed_files`，其中记录已成功完成的原生补丁操作及移动目标。收到模型改派通知时还会显示 `model_reroutes`。两组记录均标明是否截断，随回执保留 30 天。需要核对 shell 写入或工作树最终净改动时，另查 Git 差异。
 
 ### 并行安排任务
 
@@ -135,12 +141,17 @@ Gemini 确认绑定和工作目录后，你就可以在 Antigravity 提任务。
 
 源码修改、代码审阅、构建测试、其他目录的核查和长材料处理均交给 Codex。Git 写入前，Gemini 必须确认同一工作树没有进行中的 Codex 工单。拉取和合并只允许快进，推送须获用户对目标分支的明确授权。禁止强推、`reset --hard`、`clean` 和改写历史。
 
-桥接的 12 个 MCP 工具负责会话和工单操作，包括 `bind`、`unbind`、`submit`、`status`、`list_tasks`、`recent_replies`、`dismiss`、`resume_draft`、`steer`、`interrupt`、`approve` 和 `watch`。
+桥接提供 14 个 MCP 工具。`bind`、`unbind`、`submit`、`status`、`list_tasks`、`recent_replies`、`dismiss`、`resume_draft`、`steer`、`interrupt`、`approve` 和 `watch` 用于会话和工单操作。另有两个只读工具，可以在当前工作区直接使用，无需先绑定会话。
+
+- `list_codex_models` 显示当前生效的模型设置和对应提供商的模型目录，包括可用推理档位与供参考的服务档位。查询不会更改设置。
+- `list_codex_threads` 从 Codex 本地索引查找工作目录与当前工作区完全匹配的近期未归档会话，返回标题和可用于 `bind` 的链接。结果遵循 Codex 的账号可见性规则，可能滞后于最新活动。索引不可用时会报告错误。
+
+已有安装可在原范围重跑安装器，再重启 Antigravity 加载这两个工具。
 
 ## 完成通知、文件和本地数据
 
 - **等待与汇报。** 保持 Antigravity 对话打开，Gemini 会后台等待回执，每次最多一小时。收到回执后，Gemini 会对照原需求核对 Codex 的回执、追问遗漏，再用简体中文汇报。需要核对文档或明确提及的结果文件时，才按路径读取。常规且已授权的细节可以直接跟进。涉及范围变更、重要取舍或 Codex App 审批时，Gemini 会请你处理。退出 Antigravity 后，可恢复原对话并说「查结果」。
-- **图片和文件。** 把材料保存到 Codex 能访问的本机目录，在请求中写清完整路径，例如 `C:\Work\MyProject\reference.png` 或 `/home/you/Work/MyProject/reference.png`。桥接传递文本工单和回执，文件留在本机，Codex 按路径读取。需要把图片作为原生附件时，可以在 Codex App 手动添加。
+- **图片和文件。** 直连工单可通过 `image_paths` 附加最多 4 张可读的 PNG、JPEG 或 WebP，每张不超过 10 MiB。请提供本机绝对路径，可明确指定工作区外的文件。桥接以 `localImage` 传递路径，由 Codex 读取并作为原生附件处理。桌面工单可在 Codex App 中添加原生附件。其他文件可在请求中写明 Codex 能访问的路径，例如 `C:\Work\MyProject\notes.txt` 或 `/home/you/Work/MyProject/notes.txt`。
 - **配置和记录。** 全局配置位于 `~/.gemini/config`，Windows 对应 `%USERPROFILE%\.gemini\config`。项目配置位于工作区的 `.agents`。绑定、任务状态和回执默认保存在桥接安装目录的 `.state/bridge.sqlite`。桥接启动时会清理距最后更新超过 30 天的已完结工单回执原文，工单记录和绑定仍可查询。桥接随 Antigravity 启动，任务内容由 Antigravity 和 Codex 各自的模型服务处理。
 
 ## 常见问题

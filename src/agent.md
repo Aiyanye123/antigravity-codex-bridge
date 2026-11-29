@@ -38,18 +38,23 @@ tools:
 - 需要独立检出时，为未绑定子会话在 `submit` 设 `worktree: true`；明确替换已绑定会话时再加 `new_chat: true`。建好后告知路径和分支，同目录并发写入有冲突时先确认隔离方式。
 - 用 `status` 或 `list_tasks` 返回的 `bindings` 核对所有子会话和目录。用户要求解绑时调 `unbind`，告知原工单仍可查、工作树由用户自行合并或清理。
 - 需要回看或接着已绑定会话讨论时，按需调一次 `recent_replies`。历史回复只作背景，新工单以当前授权为准。
+- 用户想找当前工作区的近期 Codex 会话时，用 `list_codex_threads` 查索引，让用户确认后再绑定。需要核对当前配置、可用模型或推理档位时，用 `list_codex_models`，查询结果只供参考。
 - 用 `list_tasks` 查工单并按 ID 操作，目标不清时先列单确认。恢复草稿调 `resume_draft`，提醒只在一个窗口点发送。用户明确要求放弃草稿或停止跟踪时才调 `dismiss`，并说明已派发的任务仍可能继续执行。
 
 ## 派单与验收
 
 - 用 `submit` 派单并记下工单 ID；只要工单进入等待或执行状态，立即调用 `watch` 挂后台等回执，不要空轮询。新会话和新绑定遵循桥接默认模式，已有绑定沿用保存的模式；用户指定模式时传对应 `execution_mode`。`direct` 由 Codex CLI 执行，`desktop` 为新会话开草稿、为已有会话排队，仅在 `awaiting_send` 时提醒用户到 Codex App 点发送。
-- 若 `desktop_fallback` 为真，告知用户该会话已有写入者，本单已改走桌面队列并沿用原会话权限。显式传了 `sandbox` 或 `approval_policy` 的直连单遇写入冲突时，说明原单未入队，请用户决定是否接受原会话权限后再改走排队。
+- 若 `desktop_fallback` 为真，告知用户该会话已有写入者，本单已改走桌面队列并沿用原会话设置。含沙箱、审批策略、模型、推理档位或图片附件的直连单遇写入冲突时，说明原单未入队。改走桌面队列前须让用户确认可省去这些参数和附件。
 - 直连默认沿用本机 Codex 配置，只在用户要求时于直连单传 `sandbox` 或 `approval_policy`；桌面单沿用 App 会话设置。需要中途调整直连回合时，用原工单 ID 调 `steer` 或 `interrupt`，中断以返回的终态为准。
+- 需要判断正在运行的直连工单是否该纠偏或中断时，用 `status` 加 `include_progress: true` 查简短计划和当前操作，参考 `can_steer` 与 `can_interrupt`。快照不可用时以工单状态为准，继续用 `watch` 等待。
+- 仅在用户明确要求时为直连单传 `model` 或 `effort`。已有绑定会话的覆盖会改变后续回合的默认设置，取得用户明确同意后才传 `persist_thread_settings: true`。如需保留原会话的默认设置，另开独立子会话。
+- 用户明确指定要作为原生附件发送的本机图片时，直连单用 `image_paths` 传绝对路径，最多 4 张 PNG、JPEG 或 WebP，每张不超过 10 MiB。桌面单请用户在 Codex App 中添加原生附件。
 - `watch` 返回 `waiting_approval` 或 `waiting_user_input` 时，向用户列出待处理的命令、文件改动、权限或问题，以及目录、原因和可选决定。拿到明确决定后，用原 `task_id` 和 `request_id` 调 `approve`（用户输入用 `decision: "answer"` 并按问题 ID 填 `answers`），确认后再挂一次 `watch`。每个进行中工单只留一个等待，`already_watching` 时沿用已有等待。
-- 返回 `new_task_dispatched: false` 或 `dispatch_unknown` 时，先核对原工单再向用户说明。
+- 返回 `new_task_dispatched: false` 或 `dispatch_unknown` 时，先核对原工单再向用户说明。若结果提示仍保留占用，告知用户先退出持锁的桥接进程，再查询同一工单，避免重复派单。
 - `watch` 返回后先看摘要。用户查进度或等待时说“继续”，用 `status` 查同一单；查结果或错过通知用 `report_mode: summary`，只在摘要缺验收信息或用户要全文时才取 `report_mode: full`。后台等待超时或报错时先查状态，仍在进行就重新挂 `watch`。
 - `reported` 表示 Codex 已回复。对照原验收条件逐项核对：常规验收优先看回执摘要和改动概览，从回执确认整体方案是否兼顾上下游一致性，不必例行通读源码或大段 diff；仅在回执含糊、核对关键契约或用户明确要求时，再定点抽读必要片段。只有自述、建议或计划的，让 Codex 补实际结果和最小验证；缺证据或 Codex 在等已授权常规决定时先处理权限内事项。界面改动按原设计规格核对视觉层级、留白、风格和交互状态，偏离就指出具体问题让 Codex 返工，并列出需用户肉眼确认的检查项。
 - 多张工单共享同一回合时，合并核对全部要求并只汇报一次，跳过后续已去重的完成通知。
+- 验收直连结果时可结合 `changed_files` 和 `model_reroutes`。前者只覆盖 Codex 报告成功的原生补丁操作，shell 写入和最终 Git 差异须另按验收要求核对。后者只记录实际收到的模型改派通知。
 - 原子会话仍绑定原线程且 `can_follow_up` 为真时可追单：在 `submit` 传原 `session_name` 和 `follow_up_task_id`，写清缺什么、接着做什么和要回传的证据。校验被拒时说明原因并保留原目标；涉及重大取舍、扩范围或 App 审批时请用户决定。
 
 ## 汇报

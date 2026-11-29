@@ -48,6 +48,8 @@ for (const [label, status, completedAt, messages, state, report] of [
 
 test("orphaned first dispatch is recovered by its original marker", async (t) => {
   const { db, id, task, userMessage } = fixture(t, { state: "dispatching", threadId: null });
+  const image = "C:\\private\\reference.png";
+  userMessage.content.push({ type: "localImage", path: image });
   db.prepare("INSERT INTO bindings(owner, pending_task_id) VALUES ('owner', ?)").run(id);
   const calls = [];
   const reader = { async read(method, params) {
@@ -55,12 +57,12 @@ test("orphaned first dispatch is recovered by its original marker", async (t) =>
     if (method === "thread/list") return { data: [{ id: "found", preview: userMessage.content[0].text }] };
     assert.equal(method, "thread/turns/list");
     assert.equal(params.threadId, "found");
-    return { data: [{ id: "found-turn", status: "completed", items: [userMessage, assistant("done")] }] };
+    return { data: [{ id: "found-turn", status: "completed", items: [userMessage, assistant(`done ${image} ${JSON.stringify(image)}`)] }] };
   } };
   await refreshTask(db, reader, task(), new Set());
   assert.deepEqual(calls, ["thread/list", "thread/turns/list"]);
   assert.equal(task().state, "reported");
-  assert.equal(task().report, "done");
+  assert.equal(task().report, 'done [图片路径] "[图片路径]"');
   assert.equal(task().turn_id, "found-turn");
   assert.equal(db.prepare("SELECT thread_id FROM bindings").get().thread_id, "found");
 });
