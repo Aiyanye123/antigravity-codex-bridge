@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import core from "../core.cjs";
 import { finalMessage, excerpt, redactAttachmentPaths } from "./receipt.mjs";
+import { TurnEvidence } from "./turn-evidence.mjs";
 
 const { childLifecycle } = core;
 
@@ -12,7 +13,6 @@ const requestTypes = new Map([
   ["item/tool/requestUserInput", "user_input"],
 ]);
 const toolTypes = new Set(["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall"]);
-const patchKinds = new Set(["add", "delete", "update"]);
 const decisions = ["accept", "decline", "cancel"];
 const textInput = text => [{ type: "text", text, text_elements: [] }];
 
@@ -57,11 +57,9 @@ export class DirectRun {
     this.requests = new Map();
     this.pending = new Map();
     this.tools = new Map();
-    this.toolResults = [];
+    this.toolEvidence = new TurnEvidence();
     this.plan = null;
     this.tokenUsage = null;
-    this.changedFiles = new Map();
-    this.changedFilesTruncated = false;
     this.modelReroutes = [];
     this.modelReroutesTruncated = false;
     this.final = null;
@@ -201,12 +199,7 @@ export class DirectRun {
     if (method === "item/completed") {
       if (item?.type === "agentMessage" && item.phase === "final_answer") this.final = item.text;
       if (toolTypes.has(item?.type)) this.tools.delete(item.id);
-      if (item?.type === "commandExecution" && this.toolResults.length < 10) {
-        this.toolResults.push({
-          command: excerpt(item.command ?? "", 500), status: item.status, exit_code: item.exitCode,
-          output: excerpt(item.aggregatedOutput ?? "", 1000),
-        });
-      }
+      this.toolEvidence.record(item);
       if (this.completed && !this.tools.size) this.finish();
     }
     if (method === "turn/completed" && !this.completed) {
@@ -250,9 +243,7 @@ export class DirectRun {
         break;
       }
       case "item/started":
-        break;
       case "item/completed":
-        if (params.item?.type === "fileChange" && params.item.status === "completed") this.recordPatchFiles(params.item.changes ?? []);
         break;
       default:
         return;
@@ -260,28 +251,9 @@ export class DirectRun {
     this.progressUpdatedAt = new Date().toISOString();
   }
 
-  recordPatchFiles(changes) {
-    for (const { path, kind } of changes) {
-      if (!path || !patchKinds.has(kind?.type)) continue;
-      const movePath = kind.type === "update" ? kind.move_path : null;
-      if (path.length > 512 || (movePath?.length ?? 0) > 512) {
-        this.changedFilesTruncated = true;
-        continue;
-      }
-      const entry = { path, kind: kind.type, ...(movePath && { move_path: movePath }) };
-      const key = JSON.stringify(entry);
-      if (this.changedFiles.has(key)) continue;
-      if (this.changedFiles.size === 30) {
-        this.changedFilesTruncated = true;
-        return;
-      }
-      this.changedFiles.set(key, entry);
-    }
-  }
-
   get evidence() {
     return {
-      changed_files: { source: "codex_file_change", entries: [...this.changedFiles.values()], truncated: this.changedFilesTruncated },
+      changed_files: this.toolEvidence.changedFiles,
       model_reroutes: { entries: this.modelReroutes, truncated: this.modelReroutesTruncated },
     };
   }

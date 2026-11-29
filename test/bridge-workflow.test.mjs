@@ -1010,22 +1010,92 @@ test("packaged MCP exposes live direct progress and keeps bounded terminal evide
   }
 });
 
-test("packaged MCP creates a worktree draft and binds a chat in the linked worktree", async () => {
+test("packaged MCP recovers terminal evidence from desktop and disconnected direct history", async () => {
+  const statePath = path.join(scratch, "history-evidence.sqlite");
+  const desktopThread = randomUUID();
+  const directThread = randomUUID();
+  const db = core.openDatabase(statePath);
+  const desktop = insertTask(db, "queued", "owner", desktopThread);
+  const direct = insertTask(db, "dispatch_unknown", "owner", directThread);
+  const modelReroutes = { entries: [{ from_model: "requested", to_model: "routed", reason: "highRiskCyberActivity" }], truncated: true };
+  const priorPatch = { path: "observed-before-disconnect.txt", kind: "add" };
+  const prior = { version: 1, tool_results: [], changed_files: { source: "codex_file_change", entries: [priorPatch], truncated: false },
+    model_reroutes: modelReroutes };
+  db.prepare("UPDATE tasks SET execution_mode = 'direct', tool_results_json = ? WHERE id = ?").run(JSON.stringify(prior), direct);
+  db.close();
+
+  const move = { path: "old.txt", kind: { type: "update", move_path: "new.txt" }, diff: "private diff" };
+  const items = [
+    { id: "cmd", type: "commandExecution", command: "git status", status: "completed", exitCode: 0, aggregatedOutput: "clean" },
+    { id: "move", type: "fileChange", status: "completed", changes: [move, move] },
+    { id: "failed", type: "fileChange", status: "failed", changes: [{ path: "failed.txt", kind: { type: "add" }, diff: "failed" }] },
+    { id: "final", type: "agentMessage", phase: "final_answer", text: "Done" },
+  ];
+  const turns = Object.fromEntries([[desktopThread, desktop], [directThread, direct]].map(([thread, id]) => [thread, {
+    id: randomUUID(), status: "completed", itemsView: "full",
+    items: [{ id: "prompt", type: "userMessage", content: [{ type: "text", text: `[AGY Codex task: ${id}]\n\nDo work` }] }, ...items],
+  }]));
+  const program = `
+    const core = require("./core.cjs");
+    const turns = ${JSON.stringify(turns)};
+    core.CodexReader = class { close() {} async read(method, { threadId, itemsView }) {
+      if (method !== "thread/turns/list" || itemsView !== "full" || !turns[threadId]) throw new Error("unexpected history read");
+      return { data: [turns[threadId]] };
+    } };
+    process.argv = ["node", "mcp", ${JSON.stringify(scratch)}, ${JSON.stringify(statePath)}, "mock-codex"];
+    require("./mcp.cjs");
+  `;
+  const client = new Client({ name: "history-evidence-test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
+  const watch = async id => {
+    const result = await client.callTool({ name: "watch", arguments: { task_id: id }, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return JSON.parse(result.content[0].text);
+  };
+  try {
+    const receipt = await watch(desktop);
+    assert.equal(receipt.state, "reported");
+    assert.deepEqual(receipt.tool_results, [{ command: "git status", status: "completed", exit_code: 0, output: "clean" }]);
+    assert.deepEqual(receipt.changed_files, {
+      source: "codex_file_change", entries: [{ path: "old.txt", kind: "update", move_path: "new.txt" }], truncated: false,
+    });
+    assert.equal(receipt.model_reroutes, undefined);
+    const recovered = await watch(direct);
+    assert.equal(recovered.state, "reported");
+    assert.deepEqual(recovered.tool_results, receipt.tool_results);
+    assert.deepEqual(recovered.changed_files.entries, [...receipt.changed_files.entries, priorPatch]);
+    assert.deepEqual(recovered.model_reroutes, modelReroutes);
+  } finally { await client.close(); }
+});
+
+test("packaged MCP creates named worktrees and reports read-only acceptance details", async () => {
   const workspace = path.join(scratch, process.platform === "win32" ? "worktree-project" : "worktree-project ");
   const statePath = path.join(scratch, "worktree.sqlite");
   mkdirSync(workspace);
-  const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const noHooks = process.platform === "win32" ? "NUL" : "/dev/null";
+  const git = (cwd, ...args) => execFileSync("git", ["-c", `core.hooksPath=${noHooks}`, ...args], {
+    cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
   git(workspace, "init", "-b", "main");
   writeFileSync(path.join(workspace, "tracked.txt"), "tracked");
   git(workspace, "add", "--", "tracked.txt");
-  const noHooks = process.platform === "win32" ? "NUL" : "/dev/null";
-  git(workspace, "-c", `core.hooksPath=${noHooks}`, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-    "commit", "--no-gpg-sign", "-m", "worktree fixture");
-  const base = git(workspace, "rev-parse", "HEAD");
+  function fixtureCommit(directory, message, parent) {
+    const tree = git(directory, "write-tree");
+    const commit = git(directory, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
+      "commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", message);
+    git(directory, "update-ref", "HEAD", commit);
+    return commit;
+  }
+  const base = fixtureCommit(workspace, "worktree fixture");
   writeFileSync(path.join(workspace, "tracked.txt"), "uncommitted");
-  const blocked = await planWorktree(workspace, "blocked-target");
+  const session_name = "feature-a";
+  const blockedId = randomUUID();
+  const blocked = await planWorktree(workspace, blockedId, session_name);
   symlinkSync(workspace, blocked.path, process.platform === "win32" ? "junction" : "dir");
-  await assert.rejects(planWorktree(workspace, "blocked-target"), /工作树目标已存在/);
+  await assert.rejects(planWorktree(workspace, blockedId, session_name), /工作树目标已存在/);
+  const legacyBranch = `agy/${randomUUID()}`;
+  const legacyPath = path.join(scratch, "legacy-worktree");
+  git(workspace, "worktree", "add", "-b", legacyBranch, "--", legacyPath, base);
   const threadId = randomUUID();
   const program = `
     const core = require("./core.cjs");
@@ -1047,19 +1117,38 @@ test("packaged MCP creates a worktree draft and binds a chat in the linked workt
     return result.structuredContent;
   }
   try {
-    const draft = await call("submit", { prompt: "worktree draft", worktree: true });
+    const draft = await call("submit", { prompt: "worktree draft", worktree: true, session_name });
     assert.equal(draft.state, "awaiting_send", draft.detail);
     assert.equal(draft.worktree.repo_root, core.workspacePath(workspace));
     assert.equal(draft.worktree.base_commit, base);
-    assert.equal(draft.worktree.branch, `agy/${draft.task_id}`);
-    await assert.rejects(planWorktree(workspace, draft.task_id), /工作树之外/);
+    const suffix = `${session_name}-${draft.task_id.slice(0, 8)}`;
+    assert.equal(draft.worktree.branch, `agy/${suffix}`);
+    assert.equal(draft.worktree.path, path.join(scratch, `${path.basename(workspace)}-agy-${suffix}`));
+    await assert.rejects(planWorktree(workspace, draft.task_id, session_name), /工作树之外/);
     assert.equal(git(draft.worktree.path, "branch", "--show-current"), draft.worktree.branch);
     assert.equal(readFileSync(path.join(draft.worktree.path, "tracked.txt"), "utf8"), "tracked");
     assert.equal(readFileSync(path.join(workspace, "tracked.txt"), "utf8"), "uncommitted");
-    const bound = await call("bind", { session: threadId });
+    const bound = await call("bind", { session: threadId, session_name });
     assert.equal(bound.workspace, draft.worktree.path);
     assert.deepEqual(bound.worktree, draft.worktree);
-    assert.equal((await call("unbind", {})).state, "unbound");
+    writeFileSync(path.join(draft.worktree.path, "committed.txt"), "change");
+    git(draft.worktree.path, "add", "--", "committed.txt");
+    const tip = fixtureCommit(draft.worktree.path, "feature change", base);
+    writeFileSync(path.join(draft.worktree.path, "draft.txt"), "local work");
+    assert.equal((await call("list_tasks", { session_name })).worktrees, undefined);
+    const overview = await call("list_tasks", { include_worktrees: true });
+    const feature = overview.worktrees.find(tree => tree.session_name === session_name);
+    assert.deepEqual(feature, { ...draft.worktree, session_name, exists: true, ahead_commits: 1,
+      dirty_count: 1, dirty_files: [{ status: "??", path: "draft.txt" }], dirty_files_truncated: false,
+      committed_files: ["committed.txt"], committed_files_truncated: false, merged_into_head: false });
+    const legacy = overview.worktrees.find(tree => tree.branch === legacyBranch);
+    assert.equal(legacy.session_name, null);
+    assert.equal(legacy.ahead_commits, null);
+    assert.equal(legacy.merged_into_head, true);
+    git(workspace, "update-ref", "HEAD", tip, base);
+    const after = await call("list_tasks", { include_worktrees: true });
+    assert.equal(after.worktrees.find(tree => tree.session_name === session_name).merged_into_head, true);
+    assert.equal((await call("unbind", { session_name })).state, "unbound");
     assert.ok(existsSync(draft.worktree.path));
   } finally { await client.close(); }
 });

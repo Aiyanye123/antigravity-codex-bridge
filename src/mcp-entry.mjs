@@ -10,10 +10,11 @@ import {
   readWithRetry, refreshTask, releaseAbandonedWriter, taskIdsForTurn, validateFollowUp, waitingForUser,
 } from "./task-state.mjs";
 import { excerpt, receiptInstruction, recentReplies, reportFields } from "./receipt.mjs";
-import { addWorktree, inspectWorktree, planWorktree } from "./worktree.mjs";
+import { addWorktree, inspectWorktree, planWorktree, worktreeOverview } from "./worktree.mjs";
 import { DirectRun, threadHasActiveWriter } from "./direct-run.mjs";
 import { listCodexModels, listCodexThreads, validateModelOverrides } from "./codex-discovery.mjs";
 import { validateImagePaths } from "./image-input.mjs";
+import { decodeTurnEvidence, encodeTurnEvidence } from "./turn-evidence.mjs";
 
 const {
   bindingWorktree, CodexReader, defaultSession, getBinding, markAccepted, openDatabase, queueTask,
@@ -101,12 +102,11 @@ function textReply(data) {
   return { content: [{ type: "text", text: JSON.stringify(data) }] };
 }
 
-function directEvidenceFields(json) {
-  const stored = JSON.parse(json);
-  if (Array.isArray(stored)) return { tool_results: stored };
-  if (stored?.version !== 1) return {};
+function terminalEvidenceFields(json) {
+  const stored = decodeTurnEvidence(json);
+  if (!stored) return {};
   const { tool_results, changed_files, model_reroutes } = stored;
-  return { tool_results, changed_files, ...(model_reroutes.entries.length && { model_reroutes }) };
+  return { tool_results, ...(changed_files && { changed_files }), ...(model_reroutes?.entries.length && { model_reroutes }) };
 }
 
 function reportStatus(task, watchState, extra = {}, reportMode = "none", turnTaskIds = taskIdsForTurn(database, task)) {
@@ -125,7 +125,7 @@ function reportStatus(task, watchState, extra = {}, reportMode = "none", turnTas
     desktop_fallback: Boolean(task.desktop_fallback),
     ...(task.desktop_fallback && { execution_note: desktopTakeover }),
     approvals: task.approvals_json ? JSON.parse(task.approvals_json) : [],
-    ...(task.tool_results_json && reportMode !== "none" && directEvidenceFields(task.tool_results_json)),
+    ...(task.tool_results_json && reportMode !== "none" && terminalEvidenceFields(task.tool_results_json)),
     ...(turnTaskIds.length > 1 && { shared_turn_task_ids: turnTaskIds }),
     ...reportFields(task.report, reportMode),
     ...(task.state === "reported" && task.report === null && {
@@ -268,7 +268,8 @@ function storeApprovals(taskId, approvals) {
 }
 
 function serializeDirectEvidence(run) {
-  return JSON.stringify({ version: 1, tool_results: run.toolResults, ...run.evidence });
+  const { changed_files, model_reroutes } = run.evidence;
+  return encodeTurnEvidence(run.toolEvidence.toolResults, changed_files, model_reroutes);
 }
 
 async function finishDirect(taskId, run) {
@@ -505,7 +506,7 @@ server.registerTool("submit", {
   }
   if (imagePaths.length) await validateImagePaths(imagePaths);
   const id = randomUUID();
-  const worktree = isolated ? await planWorktree(workspace, id) : null;
+  const worktree = isolated ? await planWorktree(workspace, id, sessionName) : null;
   const actualWorkspace = threadId ? await readDispatchWorkspace(threadId, binding.workspace, mode) : worktree?.path ?? workspace;
   const target = { directory: actualWorkspace, threadId, worktree, mode, requestedMode };
   const task = createTask(id, owner, sessionName, prompt, target, newChat, binding?.pending_task_id);
@@ -619,17 +620,20 @@ server.registerTool("status", {
 });
 
 server.registerTool("list_tasks", {
-  description: "列出目标子会话最近的工单，或用 all_sessions=true 汇总当前对话全部子会话。返回各绑定的最新工单概览。",
+  description: "列出近期工单及各绑定的最新工单概览。all_sessions=true 汇总所有子会话，include_worktrees=true 只读查看工作树验收信息。",
   inputSchema: {
     limit: z.number().int().min(1).max(100).default(10),
     session_name: sessionNameParam,
     all_sessions: z.boolean().optional(),
+    include_worktrees: z.boolean().optional(),
   },
-}, async ({ limit, session_name: sessionName, all_sessions: allSessions = false }, context) => {
+}, async ({ limit, session_name: sessionName, all_sessions: allSessions = false, include_worktrees: includeWorktrees = false }, context) => {
   const owner = conversationOwner(context);
   if (allSessions && sessionName !== undefined) throw new Error("all_sessions: true 与 session_name 互斥，请只指定其中一个。");
   const bindings = await bindingOverview(owner);
-  return reply({ tasks: listTasks(database, owner, limit, allSessions ? null : sessionName), bindings });
+  const tasks = listTasks(database, owner, limit, allSessions ? null : sessionName);
+  const worktrees = includeWorktrees ? await worktreeOverview(workspace, bindings) : {};
+  return reply({ tasks, bindings, ...worktrees });
 });
 
 server.registerTool("recent_replies", {

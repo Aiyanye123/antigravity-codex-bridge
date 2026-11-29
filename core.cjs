@@ -186,11 +186,11 @@ function markAccepted(database, taskId, threadId, turnId, writerPid = null) {
   }
 }
 
-function recordResult(database, taskId, state, report, detail = null) {
+function recordResult(database, taskId, state, report, detail = null, toolResultsJson = null) {
   database.prepare(`
-    UPDATE tasks SET state = ?, report = ?, detail = ?
+    UPDATE tasks SET state = ?, report = ?, detail = ?, tool_results_json = coalesce(?, tool_results_json)
     WHERE id = ? AND writer_pid IS NULL AND turn_id IS NOT NULL AND state IN ('running','dispatch_unknown')
-  `).run(state, report, detail, taskId);
+  `).run(state, report, detail, toolResultsJson, taskId);
 }
 
 async function startDesktop(uri, { platform = process.platform, spawnProcess = spawn, env = process.env, timeout = 10000 } = {}) {

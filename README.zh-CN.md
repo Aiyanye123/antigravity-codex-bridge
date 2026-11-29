@@ -112,13 +112,15 @@ Gemini 确认绑定和工作目录后，你就可以在 Antigravity 提任务。
 
 正在运行的直连工单可用 `status` 加 `include_progress: true` 按需查看简短计划、当前操作、补丁记录、用量和模型改派。`can_steer` 与 `can_interrupt` 表示当前桥接能否发送纠偏或中断请求。连接不可用时会说明原因。普通进度更新期间，`watch` 继续等待。
 
-`watch` 的终态回执和 `status` 的 `report_mode: "summary"` 或 `"full"` 可读取 `changed_files`，其中记录已成功完成的原生补丁操作及移动目标。收到模型改派通知时还会显示 `model_reroutes`。两组记录均标明是否截断，随回执保留 30 天。需要核对 shell 写入或工作树最终净改动时，另查 Git 差异。
+桌面和直连工单的 `watch` 终态回执，以及 `status` 的 `summary` 或 `full` 报告，均可显示命令结果摘要（`tool_results`）和成功的原生补丁文件清单（`changed_files`）。文件清单标明移动目标及是否截断。需要核对 shell 写入或工作树最终净改动时，另查 Git 差异。实时进度与模型改派只来自直连，历史恢复会保留断线前已记录的改派。证据随回执保留 30 天。
 
 ### 并行安排任务
 
 日常工作沿用默认会话。要并行时，让 Antigravity 分别派往 `docs`、`feature-a` 等命名子会话。恢复草稿或追单时沿用原名称。`bindings` 总览会显示各绑定的会话、工作目录、最新工单状态和待审批或待输入数量。要按时间查看全部子会话的近期工单，让 Antigravity 调用 `list_tasks` 并传入 `all_sessions: true`，省略 `session_name`。升级数据库时，已有绑定和工单会归入 `default`。
 
-需要隔离改动时，可以要求「用独立 Git 工作树新开一个子会话」。Git 需在 PATH 中，当前检出需已有提交。桥接从当前检出的 HEAD 创建 `agy/<工单 ID>` 分支，把工作树放在主检出的同级目录，名称类似 `MyProject-agy-<工单 ID>`。未提交的改动留在原检出。也可以绑定已有工作树中的 Codex 会话。解绑或放弃工单后，工作树与分支保留，由你自行合并或清理。
+需要隔离改动时，可以要求「用独立 Git 工作树新开一个子会话」。Git 需在 PATH 中，当前检出需已有提交。以 `feature-a` 为例，桥接从当前检出的 HEAD 创建分支 `agy/feature-a-3f8a1b2c`，在主检出的同级目录创建 `MyProject-agy-feature-a-3f8a1b2c`。短 ID 取工单 UUID 去掉短横线后的前 8 位。未提交的改动留在原检出。也可以绑定已有工作树中的 Codex 会话。解绑或放弃工单后，工作树与分支保留，由你自行合并或清理。
+
+验收时，让 Antigravity 调用 `list_tasks` 并传入 `include_worktrees: true`，即可只读查看当前对话已绑定的工作树，以及当前仓库中符合桥接命名的链接工作树，含旧版 UUID 分支。视图会显示未提交改动、基线已知时的领先提交和已提交文件，以及分支提交是否已进入主检出 `HEAD` 的历史。两张文件清单各列最多 20 条，并标明是否截断。
 
 ### 日常操作
 

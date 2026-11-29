@@ -1,6 +1,7 @@
 import core from "../core.cjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { finalMessage, redactAttachmentPaths } from "./receipt.mjs";
+import { TurnEvidence, encodeRecoveredEvidence } from "./turn-evidence.mjs";
 
 const { defaultSession, getBinding, markAccepted, recordResult, taskMarker, transaction } = core;
 
@@ -222,8 +223,12 @@ async function observeResult(database, reader, task) {
       if (!report) detail = "Codex 回合已完成，记录中没有最终文字回复。";
     }
     if (!state) return;
+    const evidence = new TurnEvidence();
+    for (const item of turn.items) evidence.record(item);
+    const previous = database.prepare("SELECT tool_results_json FROM tasks WHERE id = ?");
     for (const id of taskIdsForTurn(database, { ...task, turn_id: turn.id })) {
-      recordResult(database, id, state, report, detail);
+      const toolResultsJson = encodeRecoveredEvidence(evidence, previous.get(id).tool_results_json);
+      recordResult(database, id, state, report, detail, toolResultsJson);
     }
   });
 }
