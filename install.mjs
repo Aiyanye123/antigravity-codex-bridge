@@ -13,7 +13,7 @@ const toolNames = ["bind", "unbind", "submit", "steer", "interrupt", "approve", 
   "list_tasks", "recent_replies", "list_codex_models", "list_codex_threads", "status", "watch"];
 const windows = process.platform === "win32";
 const usage = `Usage: node install.mjs [--global | --workspace <path>]
-                        [--state-directory <path>] [--default-mode <desktop|direct>]`;
+                        [--state-directory <path>] [--default-mode <app|cli>]`;
 
 function options(argv) {
   const { values } = parseArgs({ args: argv, options: {
@@ -22,9 +22,9 @@ function options(argv) {
   } });
   const { global, workspace, "state-directory": stateDirectory, "default-mode": mode, help } = values;
   if (global && workspace !== undefined) throw new Error("--global cannot be combined with --workspace.");
-  if (mode !== undefined && !["desktop", "direct"].includes(mode)) throw new Error("--default-mode must be desktop or direct.");
+  if (mode !== undefined && !["app", "cli"].includes(mode)) throw new Error("--default-mode must be app or cli.");
   if (workspace === "" || stateDirectory === "") throw new Error("Workspace and state directory paths must be nonempty.");
-  return { global, workspace, stateDirectory, mode: mode ?? "desktop", help };
+  return { global, workspace, stateDirectory, mode: mode ?? "app", help };
 }
 
 function readText(file) {
@@ -121,7 +121,7 @@ function isManagedServer(entry, server) {
     || entry.args.some(arg => typeof arg !== "string")) return false;
   const name = path.basename(entry.command);
   return (entry.command === process.execPath || (windows ? /^node(?:\.exe)?$/i.test(name) : ["node", "nodejs"].includes(name)))
-    && (entry.args.length === 5 || (entry.args.length === 6 && ["desktop", "direct"].includes(entry.args[5])))
+    && (entry.args.length === 5 || (entry.args.length === 6 && ["app", "cli", "desktop", "direct"].includes(entry.args[5])))
     && entry.args[0] === warningFlag && samePath(entry.args[1], server)
     && !["url", "serverUrl", "httpUrl"].some(key => Object.hasOwn(entry, key))
     && (!Object.hasOwn(entry, "type") || entry.type === "stdio");
@@ -172,7 +172,7 @@ async function install(argv) {
   if (probe(codex, ["app-server", "--help"]).status !== 0) throw new Error("Update Codex CLI: codex app-server --help failed.");
 
   const args = [warningFlag, server, project, path.join(stateRoot, "bridge.sqlite"), codex];
-  if (mode === "direct") args.push(mode);
+  if (mode === "cli") args.push(mode);
   const tools = Object.fromEntries(toolNames.map(name => [name, { eager: true, ...(name === "watch" && { background: "always" }) }]));
   const desired = { ...entry, command: node, args, timeoutSeconds: 3700, tools };
   if (!isDeepStrictEqual(entry, desired)) {
@@ -188,7 +188,7 @@ async function install(argv) {
     writeFileSync(file, text, "utf8");
   }
 
-  process.stdout.write(`Configured Antigravity ${global ? "for this user" : `in ${project}`} with default mode ${mode}.\n`);
+  process.stdout.write(`Configured Antigravity ${global ? "for this user" : `in ${project}`} with Codex ${mode === "cli" ? "CLI" : "App"} mode by default.\n`);
   process.stdout.write("Start Antigravity in your working directory: agy --agent agydex\n");
   process.stdout.write(`Bridge state directory: ${stateRoot}\n`);
 }

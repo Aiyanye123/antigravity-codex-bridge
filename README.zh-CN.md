@@ -6,10 +6,10 @@
 
 antigravity-codex-bridge 在 Windows、macOS 和 Linux 本机连接 Antigravity CLI 与 Codex，由 Gemini 协调并验收，Codex 在你的项目里执行任务。
 
-- Gemini 整理需求、派单、后台等回执，并按验收条件追补遗漏。默认只收摘要，节省对话上下文，需要时再取全文。
-- 可以在默认会话或多个命名子会话中新建、绑定 Codex 会话，独立任务可放在各自的 Git 工作树中并行推进。
+- Gemini 整理需求、派发任务、后台等待结果，并按验收条件跟进遗漏。默认接收结果摘要，节省对话上下文，需要时再取完整回复。
+- 可以在默认会话或多个并行会话中新建、绑定 Codex 会话。不同任务可放在各自的独立 Git 工作树（独立目录）中并行推进。
 - Gemini 可用 Antigravity 原生终端查找证据、执行已获授权的日常 Git 操作。源码修改、代码审阅、构建测试和长材料交给 Codex。
-- 桥接在本机运行，无需常驻服务。绑定和工单记录保存在本地 SQLite，已完结工单的回执原文保留 30 天后自动清理。
+- 桥接在本机运行，无需常驻服务。绑定和任务记录保存在本地 SQLite，已完结任务的完整回复保留 30 天后自动清理。
 
 ## 安装
 
@@ -20,11 +20,11 @@ antigravity-codex-bridge 在 Windows、macOS 和 Linux 本机连接 Antigravity 
 | Node.js 22.13 或更新版本，推荐 24 LTS | [Node.js 下载](https://nodejs.org/en/download) |
 | Antigravity CLI，推荐 1.5.13 或更新版本 | [Google Antigravity 安装指南](https://antigravity.google/docs/cli/tutorial) |
 | 支持 `app-server` 和 `queue` 的原生 Codex CLI | [OpenAI 的 Codex CLI 安装指南](https://learn.chatgpt.com/docs/cli) |
-| 桌面模式需安装带 Codex 的 ChatGPT 桌面应用。Linux 桌面应用处于预览阶段，桥接使用 `xdg-open` 打开链接。 | [Windows](https://learn.chatgpt.com/docs/windows/windows-app) · [macOS](https://learn.chatgpt.com/docs/app) · [Linux](https://learn.chatgpt.com/docs/linux/linux-app) |
+| Codex App 模式需安装带 Codex 的 ChatGPT 应用。Linux 版处于预览阶段，桥接使用 `xdg-open` 打开链接。 | [Windows](https://learn.chatgpt.com/docs/windows/windows-app) · [macOS](https://learn.chatgpt.com/docs/app) · [Linux](https://learn.chatgpt.com/docs/linux/linux-app) |
 | PowerShell 7，仅在 Windows 使用 `Install.ps1` 入口时需要 | [Microsoft 安装指南](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows) |
-| Git，用于创建独立工作树 | [Git 下载](https://git-scm.com/downloads) |
+| Git，用于创建工作树 | [Git 下载](https://git-scm.com/downloads) |
 
-在新终端确认以下命令可用。`queue` 帮助应显示 `--thread` 和 `--message`，直连使用 Codex CLI 0.171.0 的协议。Windows 上用 `Get-Command codex.exe` 确认可找到原生可执行文件。
+在新终端确认以下命令可用。`queue` 帮助应显示 `--thread` 和 `--message`。Codex CLI 模式使用 Codex CLI 0.171.0 的 app-server 协议。Windows 上用 `Get-Command codex.exe` 确认可找到原生可执行文件。
 
 ```text
 node --version
@@ -56,11 +56,11 @@ Windows 上也可以继续使用 PowerShell 7 入口。
 
 之后在目标项目目录运行 `agy --agent agydex`。如果只想在一个项目配置桥接，从桥接目录运行 `node install.mjs --workspace <路径>`。Antigravity 配置引用安装目录中的文件，请保留该目录。
 
-### 仅用 Codex CLI 直连
+### 使用 Codex CLI 模式
 
-想通过 SSH 或在没有图形界面的主机上使用，安装 Codex CLI 后执行 `node install.mjs --global --default-mode direct` 即可。Windows PowerShell 入口是 `.\Install.ps1 -Global -DefaultMode direct`。此模式会用 CLI 启动新回合，无需安装桌面应用。要恢复桌面默认模式，在相同安装范围重新运行安装器并指定 `--default-mode desktop` 或 `-DefaultMode desktop`，再重启 Antigravity。默认模式适用于新会话和新绑定。要切换已有绑定，告诉 Antigravity 下一单使用直连或桌面模式。
+通过 SSH 或在没有图形界面的主机上使用时，安装 Codex CLI 后运行 `node install.mjs --global --default-mode cli`。Windows PowerShell 入口是 `.\Install.ps1 -Global -DefaultMode cli`。要恢复 Codex App 模式作为默认值，在相同安装范围重新运行安装器并指定 `--default-mode app` 或 `-DefaultMode app`，再重启 Antigravity。默认模式适用于新会话和新绑定。要切换已有绑定，告诉 Antigravity 下一个任务用哪种模式。
 
-升级时，在原目录更新桥接文件，按需要的默认模式重跑安装命令，然后重启 Antigravity。做过工作区安装的项目也要各更新一次。安装器沿用已托管配置中的状态目录，显式传 `--state-directory <路径>` 时切换目录。安装器更新托管的角色和 MCP 设置，保留其他 MCP 服务。遇到手动修改的角色或同名服务冲突时，提示需要核对的文件。
+升级时，在原目录更新桥接文件，按需要的默认模式重跑安装器，再重启 Antigravity。做过工作区安装的项目也要各更新一次。安装器沿用已托管配置中的状态目录，显式传 `--state-directory <路径>` 时切换目录。安装器更新托管的角色和 MCP 设置，保留其他 MCP 服务。遇到手动修改的角色或同名服务冲突时，提示需要核对的文件。升级后首次启动时，桥接会自动转换已有任务和绑定保存的模式值。
 
 ### 让 Agent 帮你安装
 
@@ -70,9 +70,9 @@ Windows 上也可以继续使用 PowerShell 7 入口。
 请在这台电脑上为当前用户安装 antigravity-codex-bridge。
 请先阅读并遵循仓库的 README，地址为 https://github.com/Aiyanye123/antigravity-codex-bridge
 如果已经在项目目录，优先使用现有副本。否则用 Git 克隆或下载 ZIP，放在当前用户可写、以后会保留的目录。保留现有配置和会话数据库。
-检查 Node.js 22.13+、Antigravity CLI 和原生 Codex CLI。检查 codex queue --help 和 codex app-server --help。桌面模式还需检查桌面应用。缺失的依赖按 README 链接的官方指南安装。需要我完成登录或系统弹窗时，告诉我具体要做什么。
-从桥接目录运行 node install.mjs --global。如果我要求只用 CLI，加 --default-mode direct。安装器发现配置冲突时，保留原配置并告诉我冲突的位置。
-用 agy agents 和 agy mcp list 确认能找到 agydex 和 codex_bridge。最后告诉我安装位置和验证结果，以及如何在我的工作目录运行 agy --agent agydex。验证安装时无需派发真实工单。
+检查 Node.js 22.13+、Antigravity CLI 和原生 Codex CLI。检查 codex queue --help 和 codex app-server --help。App 模式还需检查 Codex App。缺失的依赖按 README 链接的官方指南安装。需要我完成登录或系统弹窗时，告诉我具体要做什么。
+从桥接目录运行 node install.mjs --global。如果我要求只用 CLI，加 --default-mode cli。安装器发现配置冲突时，保留原配置并告诉我冲突的位置。
+用 agy agents 和 agy mcp list 确认能找到 agydex 和 codex_bridge。最后告诉我安装位置和验证结果，以及如何在我的工作目录运行 agy --agent agydex。验证安装时无需派发真实任务。
 ```
 
 ## 快速开始
@@ -88,37 +88,37 @@ agy --agent agydex
 
 在 Antigravity 里发一个任务，例如「让 Codex 看一下这个目录，简单说明主要文件的用途，先保持文件原样。」
 
-桌面模式会打开预填的草稿。确认内容后保留工单标记，再点**发送**。直连模式由 Codex CLI 直接启动回合。
+Codex App 模式（`app`）会打开预填的 App 草稿。确认内容后保留任务标记，再点**发送**。Codex CLI 模式（`cli`）由 CLI 直接启动回合。
 
 ### 绑定已有 Codex 会话
 
-在桌面应用打开目标会话，macOS 按 `⌘` + `⌥` + `L`，Windows 和 Linux 按 `Ctrl` + `Alt` + `L` 复制会话链接，再贴到 Antigravity。仅用 CLI 时，可以直接提供已保存会话的完整 UUID。 [Codex 桌面快捷键](https://learn.chatgpt.com/docs/reference/commands#keyboard-shortcuts)
+在 Codex App 打开目标会话，macOS 按 `⌘` + `⌥` + `L`，Windows 和 Linux 按 `Ctrl` + `Alt` + `L` 复制会话链接，再贴到 Antigravity。仅用 CLI 时，可以直接提供已保存会话的完整 UUID。 [Codex App 快捷键](https://learn.chatgpt.com/docs/reference/commands#keyboard-shortcuts)
 
 ```text
 绑定这个 Codex 会话 codex://threads/00000000-0000-4000-8000-000000000001
 ```
 
-Gemini 确认绑定和工作目录后，你就可以在 Antigravity 提任务。桌面模式下，任务会进入该 Codex 会话的队列，使用其工作目录和模型设置。任务一直显示已入队时，打开对应的 Codex 会话查看。
+Gemini 确认绑定和工作目录后，你就可以在 Antigravity 提任务。App 模式下，任务会进入该 Codex 会话的 App 队列，使用其工作目录和模型设置。任务一直显示已入队时，在 Codex App 打开对应会话查看。
 
-### 直连执行与审批
+### Codex CLI 模式与审批
 
-要切到直连，可以让 Antigravity「用直连模式执行」。`submit` 会传入 `execution_mode: "direct"`，立即向新会话或已绑定会话派单。同一绑定后续沿用直连。要切回桌面，要求使用桌面模式，派单时传 `execution_mode: "desktop"`。
+要切到 CLI 模式，可以让 Antigravity 在 `submit` 传入 `execution_mode: "cli"`，立即向新 Codex 会话或已绑定的 Codex 会话派发任务。同一绑定后续沿用 CLI 模式。要切回 App 模式，传 `execution_mode: "app"`。
 
-直连默认沿用本机 Codex 设置，可以按工单指定 `sandbox` 或 `approval_policy`。Windows 上显式指定只读或工作区可写时，该执行进程使用 MXC。保持 Antigravity 对话打开，以便收到审批请求和最终回执。你可以要求 Gemini 纠偏或中断进行中的直连回合。Codex 请求审批或输入时，Gemini 会展示具体请求，取得你的决定后用 `approve` 回传，再继续等待。
+CLI 模式默认沿用本机 Codex 设置，可以按任务指定 `sandbox` 或 `approval_policy`。Windows 上显式指定只读或工作区可写时，该执行进程使用 MXC。保持 Antigravity 对话打开，以便收到审批请求和结果摘要。你可以要求 Gemini 中途调整或中断进行中的 CLI 回合。Codex 请求审批或输入时，Gemini 会展示具体请求，取得你的决定后用 `approve` 回传，再继续等待。
 
-直连工单可以指定 `model` 和 `effort`。新会话按实际派单目录的 Codex 模型目录核对，已有会话按恢复后返回的实际提供商核对。设置从回合开始生效，并成为该会话的默认值。已有会话需用 `persist_thread_settings: true` 明确确认。想保留当前会话的默认值，可以另开独立子会话。
+CLI 模式可以指定模型（`model`）和推理强度（`effort`）。新 Codex 会话按任务目录的模型目录核对，已有会话按恢复后返回的实际提供商核对。设置从回合开始生效，并成为该会话的默认值。已有会话需用 `persist_thread_settings: true` 明确确认。想保留当前 Codex 会话的默认值，可以另开一个并行会话。
 
-直连回合结束后会释放写入连接。在 Codex App 点开该会话时，桌面端可能占用写入锁。普通直连工单遇到占锁时可自动入队一次，沿用已有会话设置。显式指定沙箱、审批策略、模型、推理档位或图片附件的工单会返回冲突并停止派发。桌面模式沿用 App 设置，拒绝直连专用参数和图片附件。
+CLI 回合结束后，桥接会释放对 Codex 会话的占用。该会话正被其他进程占用时，沿用默认设置且无图片附件的 CLI 任务可自动转入 App 队列一次，按原会话设置执行。此时返回 `app_fallback: true`。显式指定沙箱、审批策略、模型、推理强度或图片附件的任务会返回冲突并停止派发。App 模式沿用 App 设置，拒绝 CLI 专属选项和图片附件。
 
-正在运行的直连工单可用 `status` 加 `include_progress: true` 按需查看简短计划、当前操作、补丁记录、用量和模型改派。`can_steer` 与 `can_interrupt` 表示当前桥接能否发送纠偏或中断请求。连接不可用时会说明原因。普通进度更新期间，`watch` 继续等待。
+正在运行的 CLI 模式任务可用 `status` 加 `include_progress: true` 按需查看简短计划、当前操作、补丁记录、用量和模型改派。`can_steer` 与 `can_interrupt` 表示当前桥接能否发出中途调整或中断请求。连接不可用时会说明原因。普通进度更新期间，`watch` 继续等待。
 
-桌面和直连工单的 `watch` 终态回执，以及 `status` 的 `summary` 或 `full` 报告，均可显示命令结果摘要（`tool_results`）和成功的原生补丁文件清单（`changed_files`）。文件清单标明移动目标及是否截断。需要核对 shell 写入或工作树最终净改动时，另查 Git 差异。实时进度与模型改派只来自直连，历史恢复会保留断线前已记录的改派。证据随回执保留 30 天。
+App 和 CLI 模式任务的 `watch` 终态摘要，以及 `status` 的 `summary` 或 `full` 报告，均可显示命令结果摘要（`tool_results`）和成功的原生补丁文件清单（`changed_files`）。文件清单标明移动目标及是否截断。需要核对 shell 写入或工作树最终净改动时，另查 Git 差异。实时进度与模型改派来自 CLI 模式，历史恢复会保留断线前已记录的改派。证据随任务回复保留 30 天。
 
 ### 并行安排任务
 
-日常工作沿用默认会话。要并行时，让 Antigravity 分别派往 `docs`、`feature-a` 等命名子会话。恢复草稿或追单时沿用原名称。`bindings` 总览会显示各绑定的会话、工作目录、最新工单状态和待审批或待输入数量。要按时间查看全部子会话的近期工单，让 Antigravity 调用 `list_tasks` 并传入 `all_sessions: true`，省略 `session_name`。升级数据库时，已有绑定和工单会归入 `default`。
+日常工作沿用默认会话 `default`。要并行时，让 Antigravity 把任务分别派往 `docs`、`feature-a` 等并行会话。恢复草稿或跟进任务时沿用原名称。`bindings` 总览会显示各绑定的 Codex 会话、工作目录、最新任务状态和待审批或待输入数量。要按时间查看全部并行会话的近期任务，让 Antigravity 调用 `list_tasks` 并传入 `all_sessions: true`，省略 `session_name`。
 
-需要隔离改动时，可以要求「用独立 Git 工作树新开一个子会话」。Git 需在 PATH 中，当前检出需已有提交。以 `feature-a` 为例，桥接从当前检出的 HEAD 创建分支 `agy/feature-a-3f8a1b2c`，在主检出的同级目录创建 `MyProject-agy-feature-a-3f8a1b2c`。短 ID 取工单 UUID 去掉短横线后的前 8 位。未提交的改动留在原检出。也可以绑定已有工作树中的 Codex 会话。解绑或放弃工单后，工作树与分支保留，由你自行合并或清理。
+需要隔离改动时，可以要求「用工作树新开一个并行会话」。Git 需在 PATH 中，当前检出需已有提交。以 `feature-a` 为例，桥接从当前检出的 HEAD 创建分支 `agy/feature-a-3f8a1b2c`，在主检出的同级目录创建 `MyProject-agy-feature-a-3f8a1b2c`。短 ID 取任务 UUID 去掉短横线后的前 8 位。未提交的改动留在原检出。也可以绑定已有工作树中的 Codex 会话。解绑或放弃任务后，工作树与分支保留，由你自行合并或清理。
 
 验收时，让 Antigravity 调用 `list_tasks` 并传入 `include_worktrees: true`，即可只读查看当前对话已绑定的工作树，以及当前仓库中符合桥接命名的链接工作树，含旧版 UUID 分支。视图会显示未提交改动、基线已知时的领先提交和已提交文件，以及分支提交是否已进入主检出 `HEAD` 的历史。两张文件清单各列最多 20 条，并标明是否截断。
 
@@ -127,34 +127,34 @@ Gemini 确认绑定和工作目录后，你就可以在 Antigravity 提任务。
 | 你想做什么 | 怎么操作 |
 | --- | --- |
 | 看当前绑在哪个会话 | 在 Antigravity 说「现在绑定的是哪个 Codex 会话？」 |
-| 查进度或结果 | 说「查进度」看状态，「查结果」看摘要，「看完整回执」取原文。有工单 ID 时也可以指定该工单。 |
+| 查进度或结果 | 说「查进度」看状态，「查结果」看结果摘要，「看完整回复」取原文。有任务 ID 时也可以指定该任务。 |
 | 回看已绑定的会话 | 说「看看绑定的 Codex 会话最近聊了什么」。最多返回六条已完成回复，每条附上问题和回复的短摘录。 |
-| 查看近期工单 | 说「列出我的任务」，可看到工单 ID、状态、目录和 UTC 时间。旧记录未保存的时间显示为未知。 |
-| 恢复未发送的首单 | 说「恢复草稿」并给出工单 ID。桥接在本地暂存草稿正文，接单或放弃时清除。只在一个窗口点发送。没有保存正文的旧草稿仍可从原窗口发送。 |
-| 放弃草稿或停止跟踪 | 指定工单说「放弃草稿」或「停止跟踪」。请关闭 App 中已放弃的草稿；已发送的任务仍可能继续执行。 |
+| 查看近期任务 | 说「列出我的任务」，可看到任务 ID、状态、目录和 UTC 时间。旧记录未保存的时间显示为未知。 |
+| 恢复未发送的首个任务 | 说「恢复草稿」并给出任务 ID。桥接在本地暂存 App 草稿正文，接收任务或放弃时清除。只在一个窗口点发送。没有保存正文的旧草稿仍可从原窗口发送。 |
+| 放弃草稿或停止跟踪 | 指定任务说「放弃草稿」或「停止跟踪」。请关闭 App 中已放弃的草稿。已发送的任务仍可能继续执行。 |
 | 换成另一个已有会话 | 发送新的 Codex 会话链接并要求绑定。 |
-| 解除当前绑定 | 说「取消绑定」或「解绑」。已派发的工单仍可查询。 |
-| 改用一个新会话 | 说「新开一个 Codex 会话处理」。Codex App 会先打开草稿，想立即派单时可要求使用直连。 |
+| 解除当前绑定 | 说「取消绑定」或「解绑」。已派发的任务仍可查询。 |
+| 改用一个新会话 | 说「新开一个 Codex 会话处理」。App 模式会先打开 App 草稿，想立即派发任务时可要求使用 CLI 模式。 |
 | 退出后恢复绑定 | 用 `/resume` 选回原来的 Antigravity 对话。也可以在同一目录运行 `agy --agent agydex -c` 恢复最近的对话，或用 `--conversation` 加对话 ID 精确恢复。 |
 
 ### 终端与桥接工具
 
 `agydex` 通过 `commandExecutionPolicy: sandbox` 启用原生终端，实际运行遵循 Antigravity 的沙箱和权限设置。Gemini 可用内置查看和检索工具，也可在当前工作区通过终端做定向只读核查或已获授权的日常 Git 操作。命令需控制输出，跳过凭据、锁文件和符号链接。文本检索可选装 `rg`，文档检索可选装 `rga` 及所需适配器。用 `rg --version` 和 `rga --version` 确认命令可用。短篇 Office 文档也可用现成的只读解析工具查阅。 [ripgrep-all](https://github.com/phiresky/ripgrep-all)
 
-源码修改、代码审阅、构建测试、其他目录的核查和长材料处理均交给 Codex。Git 写入前，Gemini 必须确认同一工作树没有进行中的 Codex 工单。拉取和合并只允许快进，推送须获用户对目标分支的明确授权。禁止强推、`reset --hard`、`clean` 和改写历史。
+源码修改、代码审阅、构建测试、其他目录的核查和长材料处理均交给 Codex。Git 写入前，Gemini 必须确认同一工作树没有进行中的 Codex 任务。拉取和合并只允许快进，推送须获用户对目标分支的明确授权。禁止强推、`reset --hard`、`clean` 和改写历史。
 
-桥接提供 14 个 MCP 工具。`bind`、`unbind`、`submit`、`status`、`list_tasks`、`recent_replies`、`dismiss`、`resume_draft`、`steer`、`interrupt`、`approve` 和 `watch` 用于会话和工单操作。另有两个只读工具，可以在当前工作区直接使用，无需先绑定会话。
+桥接提供 14 个 MCP 工具。`bind`、`unbind`、`submit`、`status`、`list_tasks`、`recent_replies`、`dismiss`、`resume_draft`、`steer`、`interrupt`、`approve` 和 `watch` 用于会话和任务操作。另有两个只读工具，可以在当前工作区直接使用，无需先绑定会话。
 
-- `list_codex_models` 显示当前生效的模型设置和对应提供商的模型目录，包括可用推理档位与供参考的服务档位。查询不会更改设置。
+- `list_codex_models` 显示当前生效的模型设置和对应提供商的模型目录，包括可用推理强度与供参考的服务档位。查询不会更改设置。
 - `list_codex_threads` 从 Codex 本地索引查找工作目录与当前工作区完全匹配的近期未归档会话，返回标题和可用于 `bind` 的链接。结果遵循 Codex 的账号可见性规则，可能滞后于最新活动。索引不可用时会报告错误。
 
 已有安装可在原范围重跑安装器，再重启 Antigravity 加载这两个工具。
 
 ## 完成通知、文件和本地数据
 
-- **等待与汇报。** 保持 Antigravity 对话打开，Gemini 会后台等待回执，每次最多一小时。收到回执后，Gemini 会对照原需求核对 Codex 的回执、追问遗漏，再用简体中文汇报。需要核对文档或明确提及的结果文件时，才按路径读取。常规且已授权的细节可以直接跟进。涉及范围变更、重要取舍或 Codex App 审批时，Gemini 会请你处理。退出 Antigravity 后，可恢复原对话并说「查结果」。
-- **图片和文件。** 直连工单可通过 `image_paths` 附加最多 4 张可读的 PNG、JPEG 或 WebP，每张不超过 10 MiB。请提供本机绝对路径，可明确指定工作区外的文件。桥接以 `localImage` 传递路径，由 Codex 读取并作为原生附件处理。桌面工单可在 Codex App 中添加原生附件。其他文件可在请求中写明 Codex 能访问的路径，例如 `C:\Work\MyProject\notes.txt` 或 `/home/you/Work/MyProject/notes.txt`。
-- **配置和记录。** 全局配置位于 `~/.gemini/config`，Windows 对应 `%USERPROFILE%\.gemini\config`。项目配置位于工作区的 `.agents`。绑定、任务状态和回执默认保存在桥接安装目录的 `.state/bridge.sqlite`。桥接启动时会清理距最后更新超过 30 天的已完结工单回执原文，工单记录和绑定仍可查询。桥接随 Antigravity 启动，任务内容由 Antigravity 和 Codex 各自的模型服务处理。
+- **等待与汇报。** 保持 Antigravity 对话打开，Gemini 会后台等待任务结果，每次最多一小时。收到结果后，Gemini 会对照原需求核对 Codex 的回复、跟进遗漏，再用简体中文汇报。需要核对文档或明确提及的结果文件时，才按路径读取。常规且已授权的细节可以直接跟进。涉及范围变更、重要取舍或 Codex App 审批时，Gemini 会请你处理。退出 Antigravity 后，可恢复原对话并说「查结果」。
+- **图片和文件。** CLI 模式可通过 `image_paths` 附加最多 4 张可读的 PNG、JPEG 或 WebP，每张不超过 10 MiB。请提供本机绝对路径，可明确指定工作区外的文件。桥接以 `localImage` 传递路径，由 Codex 读取并作为原生附件处理。App 模式可在 Codex App 中添加原生附件。其他文件可在请求中写明 Codex 能访问的路径，例如 `C:\Work\MyProject\notes.txt` 或 `/home/you/Work/MyProject/notes.txt`。
+- **配置和记录。** 全局配置位于 `~/.gemini/config`，Windows 对应 `%USERPROFILE%\.gemini\config`。项目配置位于工作区的 `.agents`。绑定、任务状态和完整回复默认保存在桥接安装目录的 `.state/bridge.sqlite`。桥接启动时会清理距最后更新超过 30 天的已完结任务回复，任务记录和绑定仍可查询。桥接随 Antigravity 启动，任务内容由 Antigravity 和 Codex 各自的模型服务处理。
 
 ## 常见问题
 
@@ -163,9 +163,9 @@ Gemini 确认绑定和工作目录后，你就可以在 Antigravity 提任务。
 | `Agent Not Found` | 在工作目录运行 `agy agents` 和 `agy mcp list`，检查 `agydex` 和 `codex_bridge`。确认安装范围正确，从该目录重新启动 Antigravity。 |
 | PowerShell 执行策略阻止 ZIP 中的 `Install.ps1` | 用对应安装范围的 Node 命令，例如 `node install.mjs --global`。也可以审阅脚本后执行 `Unblock-File -LiteralPath .\Install.ps1`，再运行包装脚本。 |
 | Codex CLI 探测失败 | 按上面的官方指南安装或更新原生 Codex CLI。Windows 用 `Get-Command codex.exe`，macOS 和 Linux 用 `command -v codex` 检查路径。 |
-| Linux 打不开桌面草稿 | 有图形会话时检查 `xdg-open` 与 `codex://` 协议关联。用 SSH 或没有图形界面时，可以请求直连或安装时设置 `--default-mode direct`。打开器超时后先检查原草稿，避免重复发送。 |
-| `thread/read: thread not loaded` | 桌面模式可在 App 打开会话后重试。仅用 CLI 时，可改用直连或绑定当前 CLI 能读取的会话。 |
-| Codex 做完了，Antigravity 还没汇报 | 在原对话说「查结果」。等待发送的桌面草稿需在 Codex App 发送。直连工单的审批出现在 Antigravity，桌面工单的审批出现在 Codex App。 |
+| Linux 打不开 App 草稿 | 有图形会话时检查 `xdg-open` 与 `codex://` 协议关联。用 SSH 或没有图形界面时，可以要求使用 CLI 模式，或在安装时设置 `--default-mode cli`。打开器超时后先检查原草稿，避免重复发送。 |
+| `thread/read: thread not loaded` | App 模式可在 Codex App 打开会话后重试。CLI 模式可绑定本机 CLI 能读取的会话，或新开 Codex 会话。 |
+| Codex 做完了，Antigravity 还没汇报 | 在原对话说「查结果」。等待发送的 App 草稿需在 Codex App 发送。CLI 模式的审批出现在 Antigravity，App 模式的审批出现在 Codex App。 |
 
 ## 开源协议
 

@@ -313,7 +313,7 @@ export class DirectRun {
 
   async approve(id, decision, answers) {
     const request = this.pending.get(id);
-    if (!request || request.sent) throw new Error("这项请求已解决或正在提交答复，请查询工单状态。");
+    if (!request || request.sent) throw new Error("这项请求已解决或正在提交答复，请查询任务状态。");
     const { type, available_decisions: available, permissions, questions } = request.summary;
     if (!available.includes(decision)) throw new Error("该审批请求不支持这个决定。");
     let result = { decision };
@@ -329,7 +329,7 @@ export class DirectRun {
     }
     this.send({ id, result });
     request.sent = true;
-    const confirmed = await withTimeout(request.resolved, 5000, "答复已发送，但 Codex 尚未确认。请查询原工单，避免重复审批。");
+    const confirmed = await withTimeout(request.resolved, 5000, "答复已发送，但 Codex 尚未确认。请查询原任务，避免重复审批。");
     if (!confirmed) throw new Error("审批连接已关闭，未收到 Codex 的确认。");
   }
 

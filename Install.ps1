@@ -7,7 +7,7 @@ param(
     [switch]$Global,
     [ValidateNotNullOrEmpty()]
     [string]$StateDirectory,
-    [ValidateSet('desktop', 'direct')]
+    [ValidateSet('app', 'cli')]
     [string]$DefaultMode
 )
 

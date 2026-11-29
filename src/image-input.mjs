@@ -13,7 +13,7 @@ function supportedImage(header) {
 
 export async function validateImagePaths(paths) {
   for (const [index, file] of paths.entries()) {
-    const label = `未派单。第 ${index + 1} 张图片`;
+    const label = `未派发任务。第 ${index + 1} 张图片`;
     if (!path.isAbsolute(file) || (process.platform === "win32" && path.parse(file).root.length === 1)) {
       throw new Error(`${label}需要完整的本机绝对路径。`);
     }

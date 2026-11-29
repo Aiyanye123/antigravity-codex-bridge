@@ -77,7 +77,7 @@ export async function planWorktree(directory, id, sessionName) {
     const baseCommit = (await git(repo.root, ["rev-parse", "--verify", "HEAD^{commit}"])).trim();
     return { repo_root: repo.repoRoot, path, branch: `agy/${suffix}`, base_commit: baseCommit };
   } catch (error) {
-    throw new Error(`无法准备独立 Git 工作树。 ${gitError(error)}`);
+    throw new Error(`无法准备工作树。 ${gitError(error)}`);
   }
 }
 

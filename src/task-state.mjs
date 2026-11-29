@@ -23,7 +23,7 @@ export function releaseAbandonedWriter(database, task) {
     UPDATE tasks SET writer_pid = NULL, approvals_json = NULL, dispatch_deadline = NULL, state = ?, detail = ?
     WHERE id = ? AND writer_pid = ?
   `).run(pending ? "dispatch_unknown" : task.state,
-    pending ? "原直连执行进程已退出。正在通过原工单记录核对结果，请勿重复派单。" : task.detail,
+    pending ? "原 Codex CLI 进程已退出。正在通过原任务记录核对结果，请勿重复派发任务。" : task.detail,
     task.id, task.writer_pid);
   return true;
 }
@@ -35,7 +35,7 @@ export function assertNoDirectWriter(database, owner, sessionName, threadId = nu
   `).all(owner, sessionName, threadId);
   for (const writer of writers) {
     if (!releaseAbandonedWriter(database, writer)) {
-      throw new Error("该子会话或线程已有直连工单在运行。请查看原工单，按需使用 steer 或 interrupt。");
+      throw new Error("该并行会话或 Codex 会话正被其他进程占用。请查看原任务，按需使用 steer 或 interrupt。");
     }
   }
 }
@@ -54,7 +54,7 @@ export function dismissTask(database, owner, id) {
     const task = database.prepare("SELECT id, state, detail, session_name, writer_pid FROM tasks WHERE owner = ? AND id = ?").get(owner, id);
     if (!task) throw new Error("当前 Antigravity 对话没有这条桥接任务。");
     if (task.writer_pid && !releaseAbandonedWriter(database, task)) {
-      throw new Error("直连工单仍在运行。请使用 interrupt 中断，或等待执行结束。");
+      throw new Error("CLI 模式任务仍在运行。请使用 interrupt 中断，或等待执行结束。");
     }
     if (!ongoing.has(task.state)) return;
     const draft = task.state === "awaiting_send";
@@ -73,7 +73,7 @@ export function listTasks(database, owner, limit, sessionName = defaultSession) 
       execution_mode, desktop_fallback, approvals_json, substr(coalesce(detail, report, ''), 1, 240) AS detail
     FROM tasks WHERE owner = ? AND (? IS NULL OR session_name = ?) ORDER BY rowid DESC LIMIT ?
   `).all(owner, sessionName, sessionName, limit).map(({ approvals_json, desktop_fallback, ...task }) => ({
-    ...task, desktop_fallback: Boolean(desktop_fallback), approvals: approvals_json ? JSON.parse(approvals_json) : [],
+    ...task, app_fallback: Boolean(desktop_fallback), approvals: approvals_json ? JSON.parse(approvals_json) : [],
   }));
 }
 
@@ -89,7 +89,7 @@ export function latestTasksBySession(database, owner) {
   return new Map(rows.map(({ session_name, detail, report_head, desktop_fallback, ...task }) => {
     const text = detail?.trim() || (report_head ?? "").trimStart().replace(/^AGY_SUMMARY_BEGIN[ \t]*\r?\n/, "")
       .split(/\r?\n(?:[ \t]*\r?\n|AGY_SUMMARY_END\b)/, 1)[0].trim();
-    return [session_name, { ...task, desktop_fallback: Boolean(desktop_fallback), detail: [...text].slice(0, 160).join("") }];
+    return [session_name, { ...task, app_fallback: Boolean(desktop_fallback), detail: [...text].slice(0, 160).join("") }];
   }));
 }
 
@@ -137,13 +137,13 @@ async function* historyPages(reader, method, params) {
 }
 
 export function validateFollowUp(database, owner, taskId, newChat, sessionName = defaultSession) {
-  if (newChat) throw new Error("补单不能要求新开会话。");
+  if (newChat) throw new Error("跟进任务时不能要求新开会话。");
   const task = database.prepare("SELECT thread_id, state, session_name FROM tasks WHERE owner = ? AND id = ?").get(owner, taskId);
-  if (!task?.thread_id) throw new Error("当前对话没有这条已关联 Codex 会话的原工单，无法补单。");
-  if (task.session_name !== sessionName) throw new Error(`原工单属于子会话 ${task.session_name}，请在原子会话补单。`);
-  if (task.state === "cancelled" || task.state === "dismissed") throw new Error("这条工单已停止跟踪，无法补单。");
+  if (!task?.thread_id) throw new Error("当前对话没有这条已关联 Codex 会话的原任务，无法跟进。");
+  if (task.session_name !== sessionName) throw new Error(`原任务属于并行会话 ${task.session_name}，请在该并行会话中跟进。`);
+  if (task.state === "cancelled" || task.state === "dismissed") throw new Error("这条任务已停止跟踪，无法跟进。");
   const binding = getBinding(database, owner, sessionName);
-  if (binding?.thread_id !== task.thread_id) throw new Error("当前已换绑或解绑，未向其他会话投递补单。");
+  if (binding?.thread_id !== task.thread_id) throw new Error("当前已换绑或解绑，跟进任务未发送。");
   return task.thread_id;
 }
 
@@ -169,7 +169,7 @@ async function observeResult(database, reader, task) {
     for await (const threads of pages) {
       for (const thread of threads) if (thread.preview?.startsWith(marker)) matches.add(thread.id);
       if (matches.size > 1) {
-        const detail = "多条 Codex 会话包含同一工单标记，无法唯一匹配。请核对会话后绑定。";
+        const detail = "多条 Codex 会话包含同一任务标记，无法唯一匹配。请核对会话后绑定。";
         database.prepare("UPDATE tasks SET detail = ? WHERE id = ? AND thread_id IS NULL AND state IN ('awaiting_send','dispatching','dispatch_unknown')")
           .run(detail, task.id);
         return detail;
@@ -241,12 +241,12 @@ export async function refreshTask(database, reader, task, activeDispatches) {
   }
   if (activeDispatches.has(task.id) || task.dispatch_deadline > Date.now()) return;
 
-  let detail = "投递未确认：可见历史中未匹配原工单。可稍后查询同一单。";
+  let detail = "投递未确认：可见历史中未匹配原任务。可稍后查询同一任务。";
   try {
     const ambiguity = await observeResult(database, reader, task);
     if (ambiguity) detail = ambiguity;
   } catch (error) {
-    detail = `投递未确认：无法核查原工单历史（${error.message}）。可稍后查询同一单。`;
+    detail = `投递未确认：无法核查原任务历史（${error.message}）。可稍后查询同一任务。`;
     throw error;
   } finally {
     // A matching turn or late dispatch receipt takes precedence over a missing history entry.

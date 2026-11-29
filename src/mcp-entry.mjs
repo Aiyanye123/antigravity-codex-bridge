@@ -20,9 +20,9 @@ const {
   bindingWorktree, CodexReader, defaultSession, getBinding, markAccepted, openDatabase, queueTask,
   sameWorkspace, saveBinding, startDesktop, threadIdFrom, transaction, workspacePath,
 } = core;
-const [, , directory, statePath, codex, defaultMode = "desktop", ...extraArgs] = process.argv;
-if (!["desktop", "direct"].includes(defaultMode) || extraArgs.length) {
-  throw new Error("Usage: node mcp.cjs <workspace> <state-db> <codex> [desktop|direct]");
+const [, , directory, statePath, codex, defaultMode = "app", ...extraArgs] = process.argv;
+if (!["app", "cli"].includes(defaultMode) || extraArgs.length) {
+  throw new Error("Usage: node mcp.cjs <workspace> <state-db> <codex> [app|cli]");
 }
 const workspace = workspacePath(directory);
 const database = openDatabase(statePath);
@@ -38,12 +38,12 @@ const directRuns = new Map();
 const taskChanges = new EventEmitter();
 let stopping = false;
 let shutdown;
-const desktopTakeover = "该 Codex 会话已有写入者，本单已切换为桌面队列。领取时沿用已有会话的沙箱和审批设置。";
+const appTakeover = "该 Codex 会话正被其他进程占用，任务已自动转入 App 队列，沿用该会话的沙箱和审批设置。";
 const completedWatches = new Map();
 const completedWatchLimit = 1024;
 const codexTerminalStates = new Set(["reported", "no_report", "failed", "interrupted"]);
 const sessionNameParam = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/).optional()
-  .describe("目标子会话名。省略时使用 default。");
+  .describe("目标并行会话名。省略时使用 default。");
 
 function conversationOwner(context) {
   const owner = context._meta?.["antigravity.google/root_conversation_id"];
@@ -64,7 +64,7 @@ function taskById(owner, id) {
 function taskInSession(owner, id, sessionName) {
   const task = taskById(owner, id);
   if (!task) throw new Error("当前 Antigravity 对话没有这条桥接任务。");
-  if (task.session_name !== sessionName) throw new Error(`工单属于子会话 ${task.session_name}，请指定该子会话。`);
+  if (task.session_name !== sessionName) throw new Error(`任务属于并行会话 ${task.session_name}，请指定该并行会话。`);
   return task;
 }
 
@@ -122,14 +122,14 @@ function reportStatus(task, watchState, extra = {}, reportMode = "none", turnTas
     thread_url: task.thread_id ? `codex://threads/${task.thread_id}` : null,
     turn_id: task.turn_id,
     execution_mode: task.execution_mode,
-    desktop_fallback: Boolean(task.desktop_fallback),
-    ...(task.desktop_fallback && { execution_note: desktopTakeover }),
+    app_fallback: Boolean(task.desktop_fallback),
+    ...(task.desktop_fallback && { execution_note: appTakeover }),
     approvals: task.approvals_json ? JSON.parse(task.approvals_json) : [],
     ...(task.tool_results_json && reportMode !== "none" && terminalEvidenceFields(task.tool_results_json)),
     ...(turnTaskIds.length > 1 && { shared_turn_task_ids: turnTaskIds }),
     ...reportFields(task.report, reportMode),
     ...(task.state === "reported" && task.report === null && {
-      report_note: "工单已完成。本地回执原文不可用。已完结工单的回执原文超过 30 天后会自动清理。",
+      report_note: "任务已完成。本地保存的完整回复已不可用。桥接会自动清理超过 30 天的完整回复。",
     }),
     detail: task.detail && excerpt(task.detail, 500),
     created_at: task.created_at,
@@ -155,7 +155,7 @@ function completedWatch(task, signal) {
   if (reportedBy && turnTaskIds.length > 1) {
     return reportStatus(task, undefined, {
       shared_turn_reported_by: reportedBy,
-      report_note: "同一 Codex 回合的结果已由其他等待通知返回，可查询工单读取回执。",
+      report_note: "同一 Codex 回合的结果已由其他等待通知返回，可查询任务查看完整回复。",
     }, "none", turnTaskIds);
   }
 
@@ -179,15 +179,15 @@ async function readDispatchWorkspace(threadId, savedWorkspace, mode) {
     return (await readThread(threadId)).directory;
   } catch (error) {
     if (error.code !== -32600 || !error.message.startsWith(`thread not loaded: ${threadId}`)) throw error;
-    // The history reader has its own app-server. Let the direct writer attempt to resume the same thread.
-    if (mode === "direct" && savedWorkspace) {
+    // The history reader has its own app-server. Let the CLI process attempt to resume the same thread.
+    if (mode === "cli" && savedWorkspace) {
       try { return workspacePath(savedWorkspace); }
       catch { /* Report the unavailable directory with the recovery choices below. */ }
     }
-    const hint = mode === "direct"
-      ? "没有可用的已绑定目录。请重新绑定可在本机 Codex CLI 读取的会话，或直连新开会话。"
-      : '如有 Codex App，请打开该会话后重试。仅用 CLI 时，可指定 execution_mode: "direct" 重试或新开会话。';
-    throw new Error(`未派单。Codex 无法读取绑定会话 ${threadId}（thread/read: thread not loaded）。${hint}`, { cause: error });
+    const hint = mode === "cli"
+      ? "没有可用的已绑定目录。请重新绑定可在本机 Codex CLI 读取的会话，或用 CLI 模式新开会话。"
+      : '如有 Codex App，请打开该会话后重试。仅用 CLI 时，可指定 execution_mode: "cli" 重试或新开会话。';
+    throw new Error(`未派发任务。Codex 无法读取绑定会话 ${threadId}（thread/read: thread not loaded）。${hint}`, { cause: error });
   }
 }
 
@@ -207,7 +207,7 @@ function createTask(id, owner, sessionName, prompt, target, explicitNewChat, pen
     const binding = getBinding(database, owner, sessionName);
     assertNoDirectWriter(database, owner, sessionName, target.threadId);
     if (!explicitNewChat && (binding?.thread_id ?? null) !== target.threadId) {
-      throw new Error("当前绑定在派单前发生了变化，请确认目标会话。");
+      throw new Error("当前绑定在派发任务前发生了变化，请确认目标会话。");
     }
     if (binding?.pending_task_id) {
       const pending = taskById(owner, binding.pending_task_id);
@@ -216,23 +216,23 @@ function createTask(id, owner, sessionName, prompt, target, explicitNewChat, pen
     }
     const newChat = !target.threadId;
     let message = markedPrompt + receiptInstruction;
-    let uri = newChat && target.mode === "desktop" ? draftUri(target.directory, message) : null;
+    let uri = newChat && target.mode === "app" ? draftUri(target.directory, message) : null;
     if (uri?.length > 8000) {
-      // Keep drafts that fit without the receipt instruction compatible with the desktop URI limit.
+      // Keep drafts that fit without the receipt instruction compatible with the App URI limit.
       message = markedPrompt;
       uri = draftUri(target.directory, message);
-      if (uri.length > 8000) throw new Error("首单超过桌面链接的长度上限。请压缩工单，把长材料留在工作目录并引用文件。");
+      if (uri.length > 8000) throw new Error("首个任务超过 App 草稿链接的长度上限。请缩短任务说明，把长材料留在工作目录并引用文件。");
     }
     database.prepare(`
       INSERT INTO tasks (id, owner, session_name, workspace, thread_id, state, dispatch_deadline, draft_prompt,
         execution_mode, writer_pid)
       VALUES (?, ?, ?, ?, ?, 'dispatching', ?, ?, ?, ?)
     `).run(id, owner, sessionName, target.directory, target.threadId, Date.now() + dispatchLeaseMs,
-      uri ? message : null, target.mode, target.mode === "direct" ? process.pid : null);
+      uri ? message : null, target.mode, target.mode === "cli" ? process.pid : null);
     if (newChat) {
       saveBinding(database, owner, sessionName, null, id, target.directory, target.worktree, target.mode);
-    } else if (target.requestedMode === "desktop") {
-      setBindingMode(owner, sessionName, target.threadId, "desktop");
+    } else if (target.requestedMode === "app") {
+      setBindingMode(owner, sessionName, target.threadId, "app");
     }
     return { id, message, uri, previousBinding: binding };
   });
@@ -288,7 +288,7 @@ async function finishDirect(taskId, run) {
     state = "failed";
     detail = run.describeFailure(turn.error?.message ?? "Codex 回合失败。");
   } else {
-    detail = `直连未收到最终状态：${run.describeFailure(error?.message ?? "未知错误")} 请核对原工单，避免重复派单。`;
+    detail = `CLI 模式未收到最终状态：${run.describeFailure(error?.message ?? "未知错误")} 请核对原任务，避免重复派发任务。`;
   }
   try {
     database.prepare(`
@@ -304,13 +304,13 @@ async function finishDirect(taskId, run) {
       directRuns.delete(taskId);
       taskChanges.emit(taskId);
     } else {
-      recordUnconfirmedDirect(taskId, run, "无法确认 Codex 写入进程已退出。");
+      recordUnconfirmedDirect(taskId, run, "无法确认占用该会话的 Codex CLI 进程已退出。");
     }
   }
 }
 
 function recordUnconfirmedDirect(taskId, run, reason) {
-  const detail = `${reason} 已保留占用。请先退出持锁的桥接进程，再查询原工单，避免重复派单。`;
+  const detail = `${reason} 请先退出正在占用该会话的桥接进程，再查询原任务，避免重复派发任务。`;
   database.prepare(`
     UPDATE tasks SET state = 'dispatch_unknown', detail = ?, tool_results_json = ?, dispatch_deadline = NULL, approvals_json = NULL
     WHERE id = ? AND writer_pid = ?
@@ -345,7 +345,7 @@ async function launchDirect(owner, sessionName, task, target, { sandbox, approva
     transaction(database, () => {
       markAccepted(database, task.id, run.threadId, turnId, process.pid);
       database.prepare("UPDATE tasks SET dispatch_deadline = NULL WHERE id = ?").run(task.id);
-      setBindingMode(owner, sessionName, run.threadId, "direct");
+      setBindingMode(owner, sessionName, run.threadId, "cli");
     });
     storeApprovals(task.id, run.approvals);
     run.finished = finishDirect(task.id, run);
@@ -353,29 +353,29 @@ async function launchDirect(owner, sessionName, task, target, { sandbox, approva
     return "started";
   } catch (error) {
     if (run && !await run.close()) {
-      recordUnconfirmedDirect(task.id, run, "无法确认 Codex 写入进程已退出。");
+      recordUnconfirmedDirect(task.id, run, "无法确认占用该会话的 Codex CLI 进程已退出。");
       return "failed";
     }
     const source = error.method ? `（${error.method} ${error.code}）` : "";
     const reason = run ? run.describeFailure(error.message) : error.message;
     if (run?.turnRequested && !run.rejectedBeforeAcceptance(error)) {
-      recordUnconfirmedDirect(task.id, run, `直连派单未确认${source}：${reason}`);
+      recordUnconfirmedDirect(task.id, run, `CLI 模式任务发送状态未确认${source}：${reason}`);
       return "failed";
     }
     directRuns.delete(task.id);
     if (!stopping && target.threadId && threadHasActiveWriter(error)) {
       if (hasDirectOverrides) {
-        failBeforeDispatch(owner, sessionName, task, '该 Codex 会话已有写入者。本单含直连专用参数或图片附件，未入队。请等原执行结束后重试。若要另行排队，请先确认可以去掉这些参数和附件，再指定 execution_mode: "desktop"。');
+        failBeforeDispatch(owner, sessionName, task, '该 Codex 会话正被其他进程占用。此任务含 CLI 专属选项或图片附件，未加入 App 队列。请等待会话空闲后重试。若要改用 App 模式，请先确认可以去掉这些选项和附件，再指定 execution_mode: "app"。');
         taskChanges.emit(task.id);
         return "failed";
       }
       transaction(database, () => {
-        database.prepare("UPDATE tasks SET execution_mode = 'desktop', desktop_fallback = 1 WHERE id = ?").run(task.id);
-        setBindingMode(owner, sessionName, target.threadId, "desktop");
+        database.prepare("UPDATE tasks SET execution_mode = 'app', desktop_fallback = 1 WHERE id = ?").run(task.id);
+        setBindingMode(owner, sessionName, target.threadId, "app");
       });
       return "fallback";
     }
-    failBeforeDispatch(owner, sessionName, task, `直连未派单${source}：${reason}`);
+    failBeforeDispatch(owner, sessionName, task, `CLI 模式未派发任务${source}：${reason}`);
     taskChanges.emit(task.id);
     return "failed";
   }
@@ -421,13 +421,13 @@ async function waitForResult(owner, taskId, waitSeconds, interval, signal) {
     task = taskById(owner, taskId);
     const remaining = deadline - Date.now();
     if (!ongoing.has(task.state) || remaining <= 0) return task;
-    if (task.execution_mode === "direct" && task.state === "dispatch_unknown") return task;
+    if (task.execution_mode === "cli" && task.state === "dispatch_unknown") return task;
     await delay(Math.min(interval, remaining), undefined, { signal });
   } while (true);
 }
 
 server.registerTool("bind", {
-  description: "将用户明确给出的本机 Codex 会话深链接或 UUID 绑定到当前 Antigravity 对话。只查询会话与目录，不派单。",
+  description: "将用户明确给出的本机 Codex 会话深链接或 UUID 绑定到当前 Antigravity 对话。只查询会话与目录，不派发任务。",
   inputSchema: { session: z.string().min(1).max(200), session_name: sessionNameParam },
 }, async ({ session, session_name: sessionName = defaultSession }, context) => {
   const owner = conversationOwner(context);
@@ -449,7 +449,7 @@ server.registerTool("bind", {
 });
 
 server.registerTool("unbind", {
-  description: "当用户说“取消绑定”或“解绑”时，清除当前 Antigravity 对话的 Codex 目标和待绑定请求。已发出的工单仍可查询。",
+  description: "当用户说“取消绑定”或“解绑”时，清除当前 Antigravity 对话的 Codex 目标和待绑定请求。已发出的任务仍可查询。",
   inputSchema: { session_name: sessionNameParam },
 }, async ({ session_name: sessionName = defaultSession }, context) => {
   assertRunning();
@@ -465,25 +465,25 @@ server.registerTool("unbind", {
     previous_thread_id: binding?.thread_id ?? null,
     worktree,
     worktree_note: worktreeNotice(worktree),
-    detail: binding ? "已取消目标子会话的 Codex 绑定。" : "目标子会话没有绑定 Codex 会话。",
+    detail: binding ? "已取消目标并行会话的 Codex 绑定。" : "目标并行会话没有绑定 Codex 会话。",
   });
 });
 
 server.registerTool("submit", {
-  description: `向目标子会话发送工单。新会话的默认模式为 ${defaultMode}。desktop 新会话打开 Codex App 草稿，已有会话走排队。direct 通过 Codex CLI 直连执行。已有绑定沿用其执行模式，除非显式切换或自动降级。新会话可用 worktree 隔离。`,
+  description: `向目标并行会话派发任务。新会话的默认模式为 ${defaultMode}。app 使用 Codex App 模式，为新会话打开 App 草稿，将已有会话的任务加入 App 队列。cli 使用 Codex CLI 模式启动回合。已有绑定沿用保存的模式，直到显式切换或自动转入 App 队列。新会话可用 worktree 隔离。`,
   inputSchema: {
     prompt: z.string().trim().min(1).max(12000),
     new_chat: z.boolean().optional(),
     session_name: sessionNameParam,
     worktree: z.boolean().optional().describe("为新会话创建独立 Git 工作树。"),
-    execution_mode: z.enum(["direct", "desktop"]).optional(),
-    sandbox: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional().describe("直连工单的沙箱覆盖，省略时沿用 Codex 配置。"),
-    approval_policy: z.enum(["never", "on-request", "untrusted"]).optional().describe("直连工单的审批策略覆盖。"),
-    model: z.string().trim().min(1).optional().describe("直连模型标识，按工作区或已有会话的实际提供商核对。"),
-    effort: z.string().trim().min(1).optional().describe("直连推理档位，必须受目标模型支持。"),
-    persist_thread_settings: z.boolean().default(false).describe("仅在用户明确同意时设为 true，允许覆盖已有绑定会话后续回合的默认模型或推理档位。"),
-    image_paths: z.array(z.string().min(1)).max(4).optional().describe("直连图片附件的本机绝对路径，支持 PNG、JPEG、WebP，每张最多 10 MiB。"),
-    follow_up_task_id: z.string().uuid().optional().describe("补单时传原工单 ID，以核对投递目标。"),
+    execution_mode: z.enum(["app", "cli"]).optional(),
+    sandbox: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional().describe("CLI 模式的沙箱覆盖，省略时沿用 Codex 配置。"),
+    approval_policy: z.enum(["never", "on-request", "untrusted"]).optional().describe("CLI 模式的审批策略覆盖。"),
+    model: z.string().trim().min(1).optional().describe("CLI 模式的模型标识，按工作区或已有会话的实际提供商核对。"),
+    effort: z.string().trim().min(1).optional().describe("CLI 模式的推理强度，必须受目标模型支持。"),
+    persist_thread_settings: z.boolean().default(false).describe("仅在用户明确同意时设为 true，允许覆盖已有绑定会话后续回合的默认模型或推理强度。"),
+    image_paths: z.array(z.string().min(1)).max(4).optional().describe("CLI 模式图片附件的本机绝对路径，支持 PNG、JPEG、WebP，每张最多 10 MiB。"),
+    follow_up_task_id: z.string().uuid().optional().describe("跟进任务时传原任务 ID，以核对目标会话。"),
   },
 }, async ({
   prompt, new_chat: newChat, session_name: sessionName = defaultSession, worktree: isolated,
@@ -495,14 +495,14 @@ server.registerTool("submit", {
   const binding = getBinding(database, owner, sessionName);
   let threadId = newChat ? null : binding?.thread_id ?? null;
   if (followUpTaskId) threadId = validateFollowUp(database, owner, followUpTaskId, newChat, sessionName);
-  if (threadId && isolated) throw new Error("只能为新会话创建工作树。请选择未绑定的子会话或明确另开会话。");
+  if (threadId && isolated) throw new Error("只能为新会话创建工作树。请选择未绑定的并行会话或明确另开会话。");
   const mode = requestedMode ?? (threadId ? binding.execution_mode : defaultMode);
   const hasDirectOverrides = Boolean(sandbox || approvalPolicy || model || effort || imagePaths.length);
-  if (mode === "desktop" && (hasDirectOverrides || persistThreadSettings)) {
-    throw new Error('桌面模式不接受直连覆盖参数或图片附件。请指定 execution_mode: "direct"。');
+  if (mode === "app" && (hasDirectOverrides || persistThreadSettings)) {
+    throw new Error('App 模式不接受 CLI 专属选项或图片附件。请指定 execution_mode: "cli"。');
   }
   if (threadId && (model || effort) && !persistThreadSettings) {
-    throw new Error("未派单。指定模型或推理档位会改变已绑定会话后续回合的默认设置。请新开独立子会话，或在用户明确同意后传 persist_thread_settings: true。");
+    throw new Error("未派发任务。指定模型或推理强度会改变已绑定会话后续回合的默认设置。请新开独立的并行会话，或在用户明确同意后传 persist_thread_settings: true。");
   }
   if (imagePaths.length) await validateImagePaths(imagePaths);
   const id = randomUUID();
@@ -513,19 +513,19 @@ server.registerTool("submit", {
   if (task.pending) {
     return reportStatus(task.pending, null, {
       new_task_dispatched: false,
-      detail: "未派发本次新单。目标子会话已有未结束的首单，请查询、恢复或放弃原单。"
+      detail: "未派发新任务。该并行会话的首个任务尚未结束，请查询、恢复或放弃原任务。"
         + (task.pending.detail ?? ""),
     });
   }
   let state = threadId ? "queued" : "awaiting_send";
-  let detail = threadId ? "已入队，等待 Codex App 领取。" : "请在 Codex App 审核预填工单并点发送。";
+  let detail = threadId ? "已入队，等待 Codex App 领取。" : "请在 Codex App 审核预填任务并点发送。";
   activeDispatches.add(task.id);
   try {
     if (worktree) {
       try {
         await addWorktree(worktree);
         if (getBinding(database, owner, sessionName)?.pending_task_id !== task.id) {
-          throw new Error("子会话在创建工作树期间已变更，未派单。");
+          throw new Error("并行会话在创建工作树期间已变更，未派发任务。");
         }
       } catch (error) {
         const failure = `${error.message} 工作树目标路径为 ${worktree.path}（分支 ${worktree.branch}）。`;
@@ -534,22 +534,22 @@ server.registerTool("submit", {
       }
     }
     if (stopping) {
-      failBeforeDispatch(owner, sessionName, task, "桥接正在关闭，未派单。");
+      failBeforeDispatch(owner, sessionName, task, "桥接正在关闭，未派发任务。");
       return reportStatus(taskById(owner, task.id), null, { new_task_dispatched: false, ...(worktree && { worktree }) });
     }
-    if (mode === "direct") {
+    if (mode === "cli") {
       const launch = launchDirect(owner, sessionName, task, target, { sandbox, approvalPolicy, model, effort, imagePaths, hasDirectOverrides });
       directLaunches.add(launch);
       let result;
       try { result = await launch; }
       finally { directLaunches.delete(launch); }
       if (result !== "fallback") return reportStatus(taskById(owner, task.id));
-      detail = desktopTakeover;
+      detail = appTakeover;
     }
     if (threadId) await queueTask(codex, actualWorkspace, threadId, task.message);
     else await startDesktop(task.uri);
   } catch (error) {
-    if (!threadId && error.code !== "DESKTOP_OPEN_UNCONFIRMED") {
+    if (!threadId && error.code !== "APP_OPEN_UNCONFIRMED") {
       failBeforeDispatch(owner, sessionName, task, error.message);
       taskChanges.emit(task.id);
       return reportStatus(taskById(owner, task.id), null, {
@@ -561,7 +561,7 @@ server.registerTool("submit", {
     if (threadId) {
       const stderr = error.stderr?.replace(/codex:\/\/[^\s"'<>]+/gi, "[Codex URL redacted]").trim().slice(0, 500);
       const reason = error.killed ? "本机调度超时" : stderr || error.code || "进程返回错误";
-      detail = `队列投递未确认：${reason}。请先查看原任务，避免重复派单。`;
+      detail = `队列投递未确认：${reason}。请先查看原任务，避免重复派发任务。`;
     }
   } finally {
     activeDispatches.delete(task.id);
@@ -577,12 +577,12 @@ server.registerTool("submit", {
 function directProgress(task) {
   const run = connectedDirectRun(task);
   if (run) return { available: true, ...run.progress, can_steer: true, can_interrupt: true };
-  if (task.execution_mode !== "direct") return { available: false, reason: "desktop_mode" };
+  if (task.execution_mode !== "cli") return { available: false, reason: "app_mode" };
   return { available: false, reason: ongoing.has(task.state) ? "no_active_connection" : "not_running" };
 }
 
 server.registerTool("status", {
-  description: "查询当前 Antigravity 工单状态。include_progress=true 查看本进程持有的直连快照；report_mode=summary 查简短结果，full 取完整回执。可等待至多 25 秒。",
+  description: "查询当前 Antigravity 任务状态。include_progress=true 查看本进程中的 CLI 进度快照。report_mode=summary 查看结果摘要，full 查看完整回复。可等待至多 25 秒。",
   inputSchema: {
     task_id: z.string().uuid().optional(),
     session_name: sessionNameParam,
@@ -607,7 +607,7 @@ server.registerTool("status", {
       ...binding,
       bindings: await bindingOverview(owner),
       new_chat_workspace: workspace,
-      detail: "目标子会话还没有派单。",
+      detail: "目标并行会话还没有任务。",
       ...(includeProgress && { progress: { available: false, reason: "no_task" } }),
     });
   }
@@ -620,7 +620,7 @@ server.registerTool("status", {
 });
 
 server.registerTool("list_tasks", {
-  description: "列出近期工单及各绑定的最新工单概览。all_sessions=true 汇总所有子会话，include_worktrees=true 只读查看工作树验收信息。",
+  description: "列出近期任务及各绑定的最新任务概览。all_sessions=true 汇总所有并行会话，include_worktrees=true 只读查看工作树验收信息。",
   inputSchema: {
     limit: z.number().int().min(1).max(100).default(10),
     session_name: sessionNameParam,
@@ -637,7 +637,7 @@ server.registerTool("list_tasks", {
 });
 
 server.registerTool("recent_replies", {
-  description: "按需查看当前 Antigravity 对话已绑定的 Codex 会话中最近的最终回复，默认三条、最多六条；无需工单，不会续写会话。",
+  description: "按需查看当前 Antigravity 对话已绑定的 Codex 会话中最近的最终回复，默认三条、最多六条；无需任务，不会续写会话。",
   inputSchema: z.strictObject({ limit: z.number().int().min(1).max(6).optional(), session_name: sessionNameParam }),
   annotations: { readOnlyHint: true, openWorldHint: false },
 }, async ({ limit = 3, session_name: sessionName = defaultSession }, context) => {
@@ -651,7 +651,7 @@ server.registerTool("recent_replies", {
 });
 
 server.registerTool("list_codex_models", {
-  description: "只读查询当前工作区的 Codex 模型配置和该提供商的模型目录，包含推理档位和服务档位参考。",
+  description: "只读查询当前工作区的 Codex 模型配置和该提供商的模型目录，包含推理强度和服务档位参考。",
   inputSchema: z.strictObject({ cursor: z.string().optional(), limit: z.number().int().min(1).max(100).default(30) }),
   annotations: { readOnlyHint: true, openWorldHint: false },
 }, async options => reply(await listCodexModels(reader, workspace, options)));
@@ -673,7 +673,7 @@ server.registerTool("dismiss", {
 });
 
 server.registerTool("resume_draft", {
-  description: "用户明确要求恢复未发送的首单时，在原目录重新打开带原标记的草稿，仍需手动发送。",
+  description: "用户明确要求恢复未发送的首个任务时，在原目录重新打开带原标记的草稿，仍需手动发送。",
   inputSchema: { task_id: z.string().uuid(), session_name: sessionNameParam },
 }, async ({ task_id: id, session_name: sessionName = defaultSession }, context) => {
   const owner = conversationOwner(context);
@@ -685,12 +685,12 @@ server.registerTool("resume_draft", {
     throw new Error("只能恢复当前绑定中尚待发送的草稿。");
   }
   if (task.detail?.includes("无法唯一匹配")) throw new Error(task.detail);
-  if (!task.draft_prompt) throw new Error("旧版草稿没有保存正文。请在 App 发送原草稿，或放弃后重新派单。");
+  if (!task.draft_prompt) throw new Error("旧版草稿没有保存正文。请在 App 发送原草稿，或放弃后重新派发任务。");
   let state = "awaiting_send";
   let detail = "已重新打开原草稿，请只在一个窗口点击发送。";
   try { await startDesktop(draftUri(task.workspace, task.draft_prompt)); }
   catch (error) {
-    if (error.code !== "DESKTOP_OPEN_UNCONFIRMED") throw error;
+    if (error.code !== "APP_OPEN_UNCONFIRMED") throw error;
     state = "dispatch_unknown";
     detail = error.message;
   }
@@ -702,7 +702,7 @@ server.registerTool("resume_draft", {
 });
 
 function connectedDirectRun(task) {
-  if (stopping || task.execution_mode !== "direct" || task.writer_pid !== process.pid || !task.turn_id) return null;
+  if (stopping || task.execution_mode !== "cli" || task.writer_pid !== process.pid || !task.turn_id) return null;
   const run = directRuns.get(task.id);
   if (!run?.finished || run.turnId !== task.turn_id || run.completed || run.closing || run.connectionError) return null;
   return run;
@@ -714,13 +714,13 @@ function activeDirectRun(owner, taskId) {
   if (!task) throw new Error("当前 Antigravity 对话没有这条桥接任务。");
   const run = connectedDirectRun(task);
   if (!run) {
-    throw new Error("当前桥接没有这张工单正在运行的直连回合。请先查询工单状态。");
+    throw new Error("当前桥接没有这项任务正在运行的 CLI 回合。请先查询任务状态。");
   }
   return run;
 }
 
 server.registerTool("steer", {
-  description: "按用户指示纠偏正在运行的直连回合。不会另起一轮。",
+  description: "按用户指示中途调整正在运行的 CLI 回合。不会另起一轮。",
   inputSchema: { task_id: z.string().uuid(), prompt: z.string().trim().min(1).max(12000) },
 }, async ({ task_id: taskId, prompt }, context) => {
   const run = activeDirectRun(conversationOwner(context), taskId);
@@ -729,7 +729,7 @@ server.registerTool("steer", {
 });
 
 server.registerTool("interrupt", {
-  description: "按用户要求中断正在运行的直连回合，等待 Codex 确认最终状态。",
+  description: "按用户要求中断正在运行的 CLI 回合，等待 Codex 确认最终状态。",
   inputSchema: { task_id: z.string().uuid() },
 }, async ({ task_id: taskId }, context) => {
   const owner = conversationOwner(context);
@@ -746,7 +746,7 @@ server.registerTool("interrupt", {
 });
 
 server.registerTool("approve", {
-  description: "把用户对指定审批请求的明确决定传给原直连回合。用户输入请求用 answer 与按问题 ID 给出的 answers。",
+  description: "把用户对指定审批请求的明确决定传给原 CLI 回合。用户输入请求用 answer 与按问题 ID 给出的 answers。",
   inputSchema: {
     task_id: z.string().uuid(),
     request_id: z.union([z.string(), z.number().int()]),
@@ -761,7 +761,7 @@ server.registerTool("approve", {
 });
 
 server.registerTool("watch", {
-  description: "后台等待工单到达审批、用户输入或终态。回应待处理请求后再次调用。",
+  description: "后台等待任务到达审批、用户输入或终态。回应待处理请求后再次调用。",
   inputSchema: { task_id: z.string().uuid() },
 }, async ({ task_id: taskId }, context) => {
   const owner = conversationOwner(context);
@@ -773,7 +773,7 @@ server.registerTool("watch", {
   try {
     const result = await waitForResult(owner, taskId, 3600, 5000, context.signal);
     if (waitingForUser.has(result.state)) return reportStatus(result, "action_required");
-    if (result.execution_mode === "direct" && result.state === "dispatch_unknown") return reportStatus(result, "unconfirmed");
+    if (result.execution_mode === "cli" && result.state === "dispatch_unknown") return reportStatus(result, "unconfirmed");
     if (ongoing.has(result.state)) return reportStatus(result, "timed_out", {}, "summary");
     return completedWatch(result, context.signal);
   } finally {

@@ -95,7 +95,7 @@ test("isolated global install uses five arguments and keeps unchanged files and 
   const { agent, mcp } = files(path.join(env.HOME, ".gemini/config"));
   const state = path.join(bridge, ".state");
   const testEnv = { ...env, PATH: bin };
-  assert.match(install(["--global"], { testEnv }), /default mode desktop/);
+  assert.match(install(["--global"], { testEnv }), /Codex App mode by default/);
   const server = json(mcp).mcpServers.codex_bridge;
   assert.deepEqual(server.args, [warning, path.join(bridge, "mcp.cjs"), ".", path.join(state, "bridge.sqlite"), codex]);
   assert.equal(server.command, process.execPath);
@@ -114,7 +114,7 @@ test("isolated global install uses five arguments and keeps unchanged files and 
   assert.equal(existsSync(path.join(state, "bridge.sqlite")), false);
 });
 
-test("legacy custom state and SHA-512 receipt support desktop/direct switching and preserve user fields", async () => {
+test("legacy configuration and SHA-512 fingerprint support App and CLI mode switching and preserve user fields", async () => {
   const dir = workspace("Legacy 中文");
   const configRoot = path.join(dir, ".agents");
   const { agent: folderAgent, mcp } = files(configRoot);
@@ -135,11 +135,11 @@ test("legacy custom state and SHA-512 receipt support desktop/direct switching a
   const thirdParty = { command: "unrelated-tool", args: ["--example"], env: { TEST: "untouched" } };
   writeJson(mcp, { mcpServers: { other: thirdParty, codex_bridge: {
     command: isWindows ? "C:\\old\\node.exe" : "/old/node",
-    args: [warning, path.join(bridge, "mcp.cjs"), dir, path.join(state, "bridge.sqlite"), codex],
+    args: [warning, path.join(bridge, "mcp.cjs"), dir, path.join(state, "bridge.sqlite"), codex, "direct"],
     timeoutSeconds: 45, disabled: true, tools: { search_workspace: {} },
   } } });
 
-  install(["--workspace", dir, "--default-mode", "direct"]);
+  install(["--workspace", dir, "--default-mode", "cli"]);
   const content = readFileSync(sourceAgent, "utf8");
   assert.equal(readFileSync(agent, "utf8"), content);
   assert.equal(existsSync(folderAgent), false);
@@ -147,29 +147,29 @@ test("legacy custom state and SHA-512 receipt support desktop/direct switching a
   assert.equal(readFileSync(legacyFlat, "utf8"), "original legacy flat");
   assert.equal(readFileSync(receipt, "utf8"), sha512(content.replaceAll("\r\n", "\n")));
   assert.deepEqual(readdirSync(receipts), [path.basename(receipt)]);
-  const { codex_bridge: direct, other } = json(mcp).mcpServers;
+  const { codex_bridge: cliEntry, other } = json(mcp).mcpServers;
   assert.deepEqual(other, thirdParty);
-  assert.equal(direct.disabled, true);
-  assert.equal(direct.args[3], path.join(state, "bridge.sqlite"));
-  assert.equal(direct.args[5], "direct");
+  assert.equal(cliEntry.disabled, true);
+  assert.equal(cliEntry.args[3], path.join(state, "bridge.sqlite"));
+  assert.equal(cliEntry.args[5], "cli");
 
-  install(["--workspace", dir, "--default-mode", "desktop"]);
-  const desktop = json(mcp).mcpServers.codex_bridge;
-  assert.deepEqual(desktop.args, direct.args.slice(0, 5));
-  assert.equal(desktop.disabled, true);
+  install(["--workspace", dir, "--default-mode", "app"]);
+  const appEntry = json(mcp).mcpServers.codex_bridge;
+  assert.deepEqual(appEntry.args, cliEntry.args.slice(0, 5));
+  assert.equal(appEntry.disabled, true);
   const config = json(mcp);
-  config.mcpServers.codex_bridge.args.push("desktop"); // Also accept explicitly stored six-argument desktop entries.
+  config.mcpServers.codex_bridge.args.push("desktop");
   writeJson(mcp, config);
-  install(["--workspace", dir, "--default-mode", "direct"]);
-  assert.equal(json(mcp).mcpServers.codex_bridge.args[5], "direct");
+  install(["--workspace", dir, "--default-mode", "cli"]);
+  assert.equal(json(mcp).mcpServers.codex_bridge.args[5], "cli");
 
   const client = new Client({ name: "install-test", version: "1" });
-  await client.connect(new StdioClientTransport({ command: direct.command,
-    args: direct.args.map((arg, index) => index === 3 ? ":memory:" : arg), cwd: dir }));
+  await client.connect(new StdioClientTransport({ command: cliEntry.command,
+    args: cliEntry.args.map((arg, index) => index === 3 ? ":memory:" : arg), cwd: dir }));
   try {
     assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), [...tools].sort());
     const status = await client.callTool({ name: "status", arguments: {}, _meta: { "antigravity.google/root_conversation_id": "test" } });
-    assert.equal(status.structuredContent.execution_mode, "direct");
+    assert.equal(status.structuredContent.execution_mode, "cli");
   } finally { await client.close(); }
 });
 
@@ -177,11 +177,11 @@ test("PowerShell wrapper forwards scope, relative state, defaults and failure ex
   const profile = path.join(scratch, "wrapper-profile");
   const target = files(path.join(profile, ".gemini/config"));
   const state = "wrapper-state";
-  install(["-Global", "-StateDirectory", state, "-DefaultMode", "direct"], {
+  install(["-Global", "-StateDirectory", state, "-DefaultMode", "cli"], {
     wrapper: true, testEnv: { ...env, USERPROFILE: profile },
   });
   assert.deepEqual(json(target.mcp).mcpServers.codex_bridge.args.slice(2),
-    [".", path.join(invocation, state, "bridge.sqlite"), codex, "direct"]);
+    [".", path.join(invocation, state, "bridge.sqlite"), codex, "cli"]);
 
   const implicit = workspace("wrapper-current-folder");
   copyFileSync(queueProbe, path.join(implicit, "queue"));
@@ -207,7 +207,7 @@ test("conflicts protect the agent and unrelated server before any writes", () =>
   const originalAgent = readFileSync(agent, "utf8");
   const originalMcp = readFileSync(mcp, "utf8");
   writeFileSync(agent, "My coordinator\n");
-  install([...args, "--default-mode", "direct"], { error: /Custom coordinator preserved/ });
+  install([...args, "--default-mode", "cli"], { error: /Custom coordinator preserved/ });
   assert.equal(readFileSync(agent, "utf8"), "My coordinator\n");
   assert.equal(readFileSync(mcp, "utf8"), originalMcp);
   writeFileSync(agent, originalAgent);
@@ -227,7 +227,9 @@ test("CLI validates scope and app capabilities and skips relative PATH entries",
   const dir = workspace("invalid");
   const args = ["--workspace", dir];
   install([...args, "--global"], { error: /--global cannot be combined/ });
-  install([...args, "--default-mode", "invalid"], { error: /must be desktop or direct/ });
+  for (const mode of ["invalid", "desktop", "direct"]) {
+    install([...args, "--default-mode", mode], { error: /must be app or cli/ });
+  }
 
   linkSync(codex, path.join(invocation, "codex.exe"));
   const shims = path.join(scratch, "shims");

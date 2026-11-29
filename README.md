@@ -6,8 +6,8 @@
 
 antigravity-codex-bridge connects Antigravity CLI to Codex on Windows, macOS, and Linux so Gemini can coordinate and review work that Codex performs in your project.
 
-- Gemini prepares and dispatches tasks, waits in the background, checks results, and follows up on gaps. It receives a short receipt by default to save context and can fetch the full reply on request.
-- Open or bind Codex chats in a default session and any number of named sessions. Independent tasks can run in separate Git worktrees.
+- Gemini prepares and dispatches tasks, waits in the background, checks results, and follows up on gaps. It receives a result summary by default to save context and can fetch the full reply on request.
+- Open or bind Codex chats in a default session and any number of parallel sessions. Independent tasks can run in separate Git worktrees (separate directories).
 - Gemini can gather evidence and perform authorized routine Git operations with Antigravity's native terminal. Codex handles source edits, code review, builds, tests, and long materials.
 - The bridge runs locally without a persistent background service. It keeps bindings and task records in SQLite and clears stored reply text from finished tasks after 30 days.
 
@@ -20,11 +20,11 @@ Set up these tools on the same computer, then sign in to Antigravity and Codex.
 | Node.js 22.13 or newer, with 24 LTS recommended | [Node.js downloads](https://nodejs.org/en/download) |
 | Antigravity CLI, preferably 1.5.13 or newer | [Google Antigravity installation guide](https://antigravity.google/docs/cli/tutorial) |
 | Native Codex CLI with `app-server` and `queue` support | [OpenAI's Codex CLI installation guide](https://learn.chatgpt.com/docs/cli) |
-| ChatGPT desktop app with Codex, for desktop mode. On Linux the desktop app is in Preview and the bridge uses `xdg-open`. | [Windows](https://learn.chatgpt.com/docs/windows/windows-app) · [macOS](https://learn.chatgpt.com/docs/app) · [Linux](https://learn.chatgpt.com/docs/linux/linux-app) |
+| ChatGPT with Codex, for Codex App mode. On Linux, the app is in Preview and the bridge uses `xdg-open`. | [Windows](https://learn.chatgpt.com/docs/windows/windows-app) · [macOS](https://learn.chatgpt.com/docs/app) · [Linux](https://learn.chatgpt.com/docs/linux/linux-app) |
 | PowerShell 7, if using the Windows `Install.ps1` wrapper | [Microsoft installation guide](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows) |
 | Git, for creating separate worktrees | [Git downloads](https://git-scm.com/downloads) |
 
-In a new terminal, check the commands below. The `queue` help should list `--thread` and `--message`. The bridge uses the Codex CLI 0.171.0 direct-execution protocol. On Windows, `Get-Command codex.exe` should find a native executable.
+In a new terminal, check the commands below. The `queue` help should list `--thread` and `--message`. Codex CLI mode uses the Codex CLI 0.171.0 app-server protocol. On Windows, `Get-Command codex.exe` should find a native executable.
 
 ```text
 node --version
@@ -56,11 +56,11 @@ The existing PowerShell 7 entry point on Windows accepts the same settings.
 
 Start `agy --agent agydex` from the folder where Codex should work. To scope the bridge to one project, run `node install.mjs --workspace <path>` from the bridge directory. Keep the bridge's installation folder in place because Antigravity references files there.
 
-### Use Codex CLI without the desktop app
+### Use Codex CLI mode
 
-Add `--default-mode direct` to the installation command for CLI-only execution. Use `node install.mjs --global --default-mode direct`, or `.\Install.ps1 -Global -DefaultMode direct` in PowerShell. This mode starts new turns through Codex CLI and can run over SSH or on a headless host. To restore desktop as the default, rerun the same installation scope with `--default-mode desktop` or `-DefaultMode desktop`. Restart Antigravity after changing the installation. The default applies to new chats and new bindings. To change an existing binding, tell Antigravity to use direct or desktop mode for its next task.
+Use `node install.mjs --global --default-mode cli`, or `.\Install.ps1 -Global -DefaultMode cli` in PowerShell, to start turns through Codex CLI, including over SSH or on a headless host. To use Codex App mode by default, rerun the installer for the same scope with `--default-mode app` or `-DefaultMode app`. Restart Antigravity after changing the installation. The default applies to new chats and bindings. To switch the mode of an existing binding, tell Antigravity which mode to use for its next task.
 
-To upgrade, update the bridge files in the same folder and rerun the install command with the desired default mode, then restart Antigravity. Repeat for any workspace installs. The installer keeps the state directory recorded in a managed configuration unless you pass `--state-directory <path>`. It refreshes the managed agent and MCP settings, keeps other MCP servers, and stops on an edited agent or conflicting server.
+To upgrade, update the bridge files in the same folder and rerun the installer with the desired default mode before restarting Antigravity. Repeat for any workspace installs. The installer reuses the state directory in the managed configuration unless you pass `--state-directory <path>`. It refreshes the managed agent and MCP settings, keeps other MCP servers, and stops on an edited agent or conflicting server. The bridge converts saved task and binding modes on its first launch after the upgrade.
 
 ### Ask an agent to install it
 
@@ -70,8 +70,8 @@ Copy this prompt into an agent that can use your local terminal.
 Install antigravity-codex-bridge for my current user on this computer.
 Read and follow the README at https://github.com/Aiyanye123/antigravity-codex-bridge
 If you are already in a local copy of the project, use it. Otherwise, clone it with Git or download the ZIP into a permanent folder my user can write to. Preserve any existing configuration and session database.
-Check for Node.js 22.13+, Antigravity CLI, and the native Codex CLI. Check codex queue --help and codex app-server --help. For desktop mode, check the desktop app. Use the official guides linked in the README for missing prerequisites and tell me if sign-in or a system prompt needs my attention.
-Run node install.mjs --global from the bridge folder. Add --default-mode direct if I asked for CLI-only operation. If there is a configuration conflict, preserve the existing files and tell me where it is.
+Check for Node.js 22.13+, Antigravity CLI, and the native Codex CLI. Check codex queue --help and codex app-server --help. For App mode, check Codex App. Use the official guides linked in the README for missing prerequisites and tell me if sign-in or a system prompt needs my attention.
+Run node install.mjs --global from the bridge folder. Add --default-mode cli if I asked for CLI-only operation. If there is a configuration conflict, preserve the existing files and tell me where it is.
 Use agy agents and agy mcp list to verify that agydex and codex_bridge are available. Tell me where the bridge is installed, what you verified, and how to run agy --agent agydex from my work folder. Verify the installation without dispatching a real task.
 ```
 
@@ -88,35 +88,35 @@ agy --agent agydex
 
 Give Antigravity a task, such as “Ask Codex to inspect this folder and briefly explain the main files. Leave the files as they are.”
 
-In desktop mode, the bridge opens a new chat with a prefilled draft. Review the text, keep the task marker, then click **Send**. In direct mode, Codex CLI starts the turn immediately.
+In Codex App mode (`app`), the bridge opens a new chat with a prefilled App draft. Review the text, keep the task marker, then click **Send**. In Codex CLI mode (`cli`), Codex CLI starts the turn immediately.
 
 ### Bind an existing Codex chat
 
-To copy the active chat's link in the desktop app, press `⌘` + `⌥` + `L` on macOS or `Ctrl` + `Alt` + `L` on Windows and Linux. In a CLI-only setup, give Antigravity the full UUID of the saved Codex session. [Codex desktop keyboard shortcuts](https://learn.chatgpt.com/docs/reference/commands#keyboard-shortcuts)
+To copy the active chat's link in Codex App, press `⌘` + `⌥` + `L` on macOS or `Ctrl` + `Alt` + `L` on Windows and Linux. In a CLI-only setup, give Antigravity the full UUID of the saved Codex session. [Codex App keyboard shortcuts](https://learn.chatgpt.com/docs/reference/commands#keyboard-shortcuts)
 
 ```text
 Bind this Codex chat codex://threads/00000000-0000-4000-8000-000000000001
 ```
 
-After Gemini confirms the binding and working folder, give Antigravity a task. In desktop mode, tasks go to that Codex chat's queue and use its working folder and model settings. If a task stays queued, open the target chat in Codex App.
+After Gemini confirms the binding and working folder, give Antigravity a task. In App mode, tasks enter the App queue for that chat and use its working folder and model settings. If a task stays queued, open the target chat in Codex App.
 
-### Direct execution and approvals
+### Codex CLI mode and approvals
 
-To switch to direct execution, ask Antigravity to use direct mode (`submit` with `execution_mode: "direct"`). It starts the task immediately in a new or existing chat. Later tasks on the same binding keep using direct mode. To switch back, ask Antigravity to use desktop mode (`execution_mode: "desktop"`).
+To switch to CLI mode, ask Antigravity to use `execution_mode: "cli"` in `submit`. This starts the task immediately in a new or existing chat. Later tasks on the same binding keep using CLI mode. To switch back, use `execution_mode: "app"`.
 
-Direct turns use Codex's local settings unless you explicitly request a different `sandbox` or `approval_policy`. An explicit read-only or workspace-write sandbox uses MXC for the child process on Windows. Keep Antigravity open for approval requests and the final receipt. You can ask Gemini to steer or interrupt an active direct turn. When Codex asks for approval or an answer, Gemini shows the specific request, sends your decision through `approve`, and resumes waiting.
+CLI turns use Codex's local settings unless you explicitly request a different `sandbox` or `approval_policy`. An explicit read-only or workspace-write sandbox uses MXC for the child process on Windows. Keep Antigravity open for approval requests and the result summary. You can ask Gemini to adjust an active CLI turn mid-run or interrupt it. When Codex asks for approval or an answer, Gemini shows the request, sends your decision through `approve`, and resumes waiting.
 
-You can request `model` and `effort` for a direct task. The bridge validates them against the target workspace's Codex catalog for a new chat, or against the provider reported by an existing chat after it resumes. The settings apply from the start of the turn and become the chat's defaults. For an existing chat, `persist_thread_settings: true` confirms that change. Start a new named chat to keep the current chat's defaults.
+You can request a model (`model`) or reasoning effort (`effort`) in CLI mode. The bridge validates them against the target workspace's Codex catalog for a new chat, or against the provider reported by an existing chat after it resumes. The settings apply from the start of the turn and become the chat's defaults. For an existing chat, `persist_thread_settings: true` confirms that change. Start a new parallel session to keep the current Codex chat's defaults.
 
-The bridge releases the write connection when a direct turn finishes. Opening the chat in Codex App can take that connection. If an ordinary direct task encounters an active writer, the bridge can queue it once under the existing chat's settings. A task with custom sandbox, approval, model, or reasoning settings or image attachments reports the conflict and stays out of the queue. Desktop mode uses the App's settings and rejects the direct-only options and attachments.
+The bridge releases the chat when a CLI turn finishes. If another process is using the chat, a CLI task with the default settings and no attachments can fall back to the App queue once under the existing chat's settings. The bridge reports this as `app_fallback: true`. A task with custom sandbox, approval, model, or reasoning effort settings or image attachments stays out of the queue and reports the conflict. App mode uses the App's settings and rejects CLI-only options and attachments.
 
-For a running direct task, `status` with `include_progress: true` shows the latest short plan, active operations, patch evidence, token usage, and any reported model reroutes. Use `can_steer` and `can_interrupt` to see whether the current bridge can send those requests. When the connection is unavailable, the tool gives a reason. `watch` keeps waiting through ordinary progress updates.
+For a running task in CLI mode, `status` with `include_progress: true` shows the latest short plan, active operations, patch evidence, token usage, and any reported model reroutes. Use `can_steer` and `can_interrupt` to see whether the current bridge can send those requests. When the connection is unavailable, the tool gives a reason. `watch` keeps waiting through ordinary progress updates.
 
-For desktop and direct tasks, the final `watch` receipt and `status` with `report_mode: "summary"` or `"full"` can include short command results (`tool_results`) and successful native patches (`changed_files`), including move destinations and a truncation flag. Check the final Git diff separately when you need to account for shell writes or verify the net changes. Live progress and reported model reroutes are available for direct tasks. History recovery preserves any reroutes recorded before a disconnect. Evidence follows the same 30-day retention as the receipt.
+In App and CLI modes, the final `watch` summary and `status` with `report_mode: "summary"` or `"full"` can include short command results (`tool_results`) and successful native patches (`changed_files`), including move destinations and a truncation flag. Check the final Git diff separately when you need to account for shell writes or verify the net changes. Live progress and reported model reroutes are available in CLI mode. History recovery preserves any reroutes recorded before a disconnect. Evidence and task replies follow the same 30-day retention period.
 
 ### Run tasks in parallel
 
-Keep using the default session for everyday work. For parallel work, ask Antigravity to send each task to a different named session, such as `docs` and `feature-a`. Name the same session when reopening its draft or following up. The `bindings` overview shows each binding's chat, working directory, latest task state, and number of pending approvals or questions. To see recent tasks across sessions in one list, ask Antigravity to use `list_tasks` with `all_sessions: true` and omit `session_name`. Existing bindings and tasks are assigned to `default` when the database upgrades.
+Keep using the default session for everyday work. To work in parallel, ask Antigravity to use separate sessions such as `docs` and `feature-a`. Name the same session when reopening its draft or following up. The `bindings` overview shows each binding's Codex chat, working directory, latest task state, and number of pending approvals or questions. To see recent tasks across sessions in one list, ask Antigravity to use `list_tasks` with `all_sessions: true` and omit `session_name`.
 
 To isolate changes, ask for a new session in a Git worktree. Git must be on PATH and the current checkout must have a commit. For session `feature-a`, the bridge creates a sibling directory such as `MyProject-agy-feature-a-3f8a1b2c` on branch `agy/feature-a-3f8a1b2c`, starting from the current checkout's HEAD. The suffix uses the first eight characters of the task UUID without hyphens. Uncommitted files stay in the current checkout. You can also bind a chat that already uses a worktree. Unbinding or dismissing a task leaves the worktree and branch on disk for you to merge or clean up.
 
@@ -127,14 +127,14 @@ For acceptance, ask Antigravity to use `list_tasks` with `include_worktrees: tru
 | What you want | What to do |
 | --- | --- |
 | Check which chat is bound | Ask “Which Codex chat is bound?” |
-| Check progress or results | Say “Check progress” for status, “Check the result” for the receipt summary, or “Show the full receipt” for the original reply. You can specify a task ID. |
+| Check progress or results | Say “Check progress” for status, “Check the result” for the result summary, or “Show the full reply” for the original reply. You can specify a task ID. |
 | Review a bound chat | Ask what you last discussed in the bound Codex chat. The bridge returns up to six completed replies, each with a short question excerpt and reply. |
 | See recent tasks | Ask “List my tasks.” The list includes IDs, states, folders and UTC timestamps. Historical times that were never recorded appear as unknown. |
 | Reopen an unsent first task | Say “Resume draft” with the task ID. The bridge keeps the draft text locally until it is accepted or dismissed. Click Send in only one window. Older drafts without saved text can be sent from the original window. |
 | Abandon a draft or stop tracking | Give the task ID and say “Abandon this draft” or “Stop tracking.” Close any abandoned draft in the app. A task already sent to Codex can keep running. |
 | Switch to another existing chat | Send the new Codex chat link and ask to bind it. |
 | Remove the current binding | Say “Unbind.” Previously dispatched tasks remain available to check. |
-| Switch to a new chat | Say “Start a new Codex chat for this task.” This opens a draft in Codex App. Ask for direct mode to send immediately. |
+| Switch to a new chat | Say “Start a new Codex chat for this task.” App mode opens an App draft. Ask for CLI mode to send immediately. |
 | Resume after exiting | Use `/resume` to select the original Antigravity conversation. In the same folder, `agy --agent agydex -c` resumes the most recent conversation. To pick a specific one by ID, use `--conversation` followed by the ID. |
 
 ### Terminal and bridge tools
@@ -153,7 +153,7 @@ To add these tools to an existing installation, rerun the installer for the same
 ## Completion, files, and local data
 
 - **Waiting and reporting.** While the Antigravity conversation is open, Gemini can wait for a reply in the background for up to an hour at a time. Gemini checks the Codex reply against your request, follows up on gaps, and summarizes the outcome in Simplified Chinese. It can consult a document or a named result file when needed. It can follow up on routine work you already authorized. It will ask about scope changes, material decisions, or approvals in Codex App. If you exit Antigravity, resume the original conversation and say “Check the result.”
-- **Images and files.** Direct tasks accept `image_paths` with up to four absolute paths to readable PNG, JPEG, or WebP files, up to 10 MiB each. You can explicitly supply files outside the workspace. The bridge passes the paths as native `localImage` inputs, and Codex reads the files as attachments. For desktop tasks, add native attachments in Codex App. For other files, include a path Codex can access, such as `C:\Work\MyProject\notes.txt` or `/home/you/Work/MyProject/notes.txt`.
+- **Images and files.** CLI mode accepts `image_paths` with up to four absolute paths to readable PNG, JPEG, or WebP files, up to 10 MiB each. You can explicitly supply files outside the workspace. The bridge passes the paths as native `localImage` inputs, and Codex reads the files as attachments. In App mode, add native attachments in Codex App. For other files, include a path Codex can access, such as `C:\Work\MyProject\notes.txt` or `/home/you/Work/MyProject/notes.txt`.
 - **Configuration and records.** Global configuration lives in `~/.gemini/config` (`%USERPROFILE%\.gemini\config` on Windows). Workspace configuration lives in `.agents` under the project. Bindings, task state, and replies are stored in `.state/bridge.sqlite` under the bridge installation folder by default. On startup, the bridge clears local reply text from finished tasks last updated over 30 days ago. Task records and bindings are kept. The bridge starts with Antigravity. Each tool uses its own model service to process tasks.
 
 ## Troubleshooting
@@ -163,9 +163,9 @@ To add these tools to an existing installation, rerun the installer for the same
 | `Agent Not Found` | From your working folder, run `agy agents` and `agy mcp list` and look for `agydex` and `codex_bridge`. Run the installer for the intended scope, then start a fresh Antigravity process from that folder. |
 | PowerShell blocks `Install.ps1` from a ZIP | Use the Node install command for your scope, such as `node install.mjs --global`. You can also review the script and use `Unblock-File -LiteralPath .\Install.ps1` before rerunning the wrapper. |
 | Codex CLI probes fail | Install or update the native Codex CLI using the official guide above. On Windows, verify `Get-Command codex.exe`. On macOS or Linux, use `command -v codex`. |
-| Linux cannot open a desktop draft | In a desktop session, check `xdg-open` and the `codex://` association. Over SSH or on a headless host, ask for direct execution or set `--default-mode direct`. If the opener timed out, check for the original draft before resending. |
-| `thread/read: thread not loaded` | For desktop mode, open the bound chat in Codex App and retry. For CLI-only use, try direct mode or bind a session the local CLI can read. |
-| Codex finished but Antigravity is quiet | Say “Check the result” in the original conversation. For a desktop draft, send it in Codex App. Approvals for direct turns appear in Antigravity. Approvals for desktop turns appear in Codex App. |
+| Linux cannot open an App draft | In a graphical session, check `xdg-open` and the `codex://` association. Over SSH or on a headless host, ask for CLI mode or set `--default-mode cli`. If the opener timed out, check for the original draft before resending. |
+| `thread/read: thread not loaded` | In App mode, open the bound chat in Codex App and retry. In CLI mode, bind a chat the local CLI can read or start a new chat. |
+| Codex finished but Antigravity is quiet | Say “Check the result” in the original conversation. Send pending App drafts in Codex App. Approval requests appear in Antigravity in CLI mode and in Codex App in App mode. |
 
 ## License
 

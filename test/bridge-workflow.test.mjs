@@ -32,7 +32,7 @@ after(() => {
 
 const privateDraftUri = "codex://threads/new?path=%2Fworkspace&prompt=private-draft-body";
 
-test("desktop openers receive one URI and return safe, actionable failure details", async () => {
+test("App openers receive one URI and return safe, actionable failure details", async () => {
   for (const [platform, expected] of [["win32", "powershell.exe"], ["darwin", "/usr/bin/open"], ["linux", "xdg-open"]]) {
     await core.startDesktop(privateDraftUri, { platform, env: {}, spawnProcess(command, args, options) {
       assert.equal(command, expected);
@@ -56,14 +56,14 @@ test("desktop openers receive one URI and return safe, actionable failure detail
   };
   const missing = Object.assign(new Error(privateDraftUri), { code: "ENOENT" });
   await assert.rejects(core.startDesktop(privateDraftUri, { platform: "linux", env: {}, spawnProcess: failure("error", [missing]) }),
-    error => /找不到 xdg-open.*execution_mode: "direct"/.test(error.message) && !error.message.includes("private-draft-body"));
+    error => /找不到 xdg-open.*execution_mode: "cli"/.test(error.message) && !error.message.includes("private-draft-body"));
   await assert.rejects(core.startDesktop(privateDraftUri, { platform: "linux", env: {}, spawnProcess: failure("exit", [4, null]) }),
-    /图形会话.*execution_mode: "direct"/);
+    /图形会话.*execution_mode: "cli"/);
   const child = new EventEmitter();
   let unreferenced = false;
   child.unref = () => { unreferenced = true; };
   await assert.rejects(core.startDesktop(privateDraftUri, { platform: "linux", timeout: 5, spawnProcess: () => child }),
-    error => error.code === "DESKTOP_OPEN_UNCONFIRMED" && !error.message.includes("private-draft-body"));
+    error => error.code === "APP_OPEN_UNCONFIRMED" && !error.message.includes("private-draft-body"));
   assert.equal(unreferenced, true);
 });
 
@@ -106,14 +106,16 @@ test("workspace identity accepts real directory aliases and rejects missing path
   assert.equal(core.sameWorkspace(file, file), false);
 });
 
-test("packaged MCP rejects an unknown default mode before opening the state file", () => {
+test("packaged MCP rejects invalid and legacy default modes before opening the state file", () => {
   const statePath = path.join(scratch, "invalid-mode.sqlite");
-  const result = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "mcp.cjs",
-    scratch, statePath, "unused", "invalid"], { cwd: root, encoding: "utf8" });
-  assert.ifError(result.error);
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /\[desktop\|direct\]/);
-  assert.equal(existsSync(statePath), false);
+  for (const mode of ["invalid", "desktop", "direct"]) {
+    const result = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "mcp.cjs",
+      scratch, statePath, "unused", mode], { cwd: root, encoding: "utf8" });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /\[app\|cli\]/);
+    assert.equal(existsSync(statePath), false);
+  }
 });
 
 function insertTask(db, state, owner = "owner", thread = null) {
@@ -122,7 +124,7 @@ function insertTask(db, state, owner = "owner", thread = null) {
   return id;
 }
 
-test("migration preserves unknown legacy times and tracks new inserts and state changes", () => {
+test("migration converts legacy modes, preserves unknown times and tracks task changes", () => {
   const file = path.join(scratch, "legacy.sqlite");
   const old = new DatabaseSync(file);
   old.exec("CREATE TABLE tasks(id TEXT PRIMARY KEY, owner TEXT, workspace TEXT, state TEXT, thread_id TEXT, turn_id TEXT, report TEXT, detail TEXT)");
@@ -133,6 +135,7 @@ test("migration preserves unknown legacy times and tracks new inserts and state 
     const [legacy] = listTasks(db, "owner", 10);
     assert.equal(legacy.created_at, null);
     assert.equal(legacy.updated_at, null);
+    assert.equal(legacy.execution_mode, "app");
     core.markAccepted(db, id, randomUUID(), randomUUID());
     assert.ok(Date.parse(listTasks(db, "owner", 1)[0].updated_at));
     const next = insertTask(db, "awaiting_send");
@@ -142,7 +145,18 @@ test("migration preserves unknown legacy times and tracks new inserts and state 
     assert.ok(Date.parse(recent.created_at));
     assert.equal(recent.updated_at, recent.created_at);
     assert.deepEqual(listTasks(db, "owner", 10).map(t => t.task_id), [next, id]);
+    db.prepare("UPDATE tasks SET execution_mode = 'desktop', desktop_fallback = 1 WHERE id = ?").run(next);
+    db.prepare("UPDATE tasks SET execution_mode = 'direct' WHERE id = ?").run(id);
+    core.saveBinding(db, "owner", "default", null, next, root, null, "desktop");
+    core.saveBinding(db, "owner", "feature", null, id, root, null, "direct");
   } finally { db.close(); }
+  const upgraded = core.openDatabase(file);
+  try {
+    assert.deepEqual(listTasks(upgraded, "owner", 10).map(task => [task.execution_mode, task.app_fallback]),
+      [["app", true], ["cli", false]]);
+    assert.equal(core.getBinding(upgraded, "owner").execution_mode, "app");
+    assert.equal(core.getBinding(upgraded, "owner", "feature").execution_mode, "cli");
+  } finally { upgraded.close(); }
 });
 
 test("MCP startup clears expired receipts without changing task history or bindings", async () => {
@@ -332,14 +346,14 @@ test("packaged MCP summarizes latest tasks across named sessions and releases ab
   const db = core.openDatabase(statePath);
   const sessions = Object.fromEntries(["default", "docs", "worker", "idle"].map(name => [name, randomUUID()]));
   for (const [name, thread] of Object.entries(sessions)) {
-    core.saveBinding(db, "owner", name, thread, null, scratch, null, "direct");
+    core.saveBinding(db, "owner", name, thread, null, scratch, null, "cli");
   }
   const insert = db.prepare(`
     INSERT INTO tasks (id, owner, session_name, workspace, thread_id, state, execution_mode, desktop_fallback,
       approvals_json, writer_pid, detail, report)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  const add = (name, state, { owner = "owner", mode = "direct", fallback = 0,
+  const add = (name, state, { owner = "owner", mode = "cli", fallback = 0,
     approvals = null, writer = null, detail = null, report = null } = {}) => {
     const id = randomUUID();
     insert.run(id, owner, name, scratch, sessions[name], state, mode, fallback,
@@ -347,7 +361,7 @@ test("packaged MCP summarizes latest tasks across named sessions and releases ab
     return id;
   };
   const older = add("default", "reported");
-  const docs = add("docs", "reported", { mode: "desktop", fallback: 1, report: `AGY_SUMMARY_BEGIN\n${"核".repeat(180)}\nAGY_SUMMARY_END\nFull report` });
+  const docs = add("docs", "reported", { mode: "app", fallback: 1, report: `AGY_SUMMARY_BEGIN\n${"核".repeat(180)}\nAGY_SUMMARY_END\nFull report` });
   const approvals = [{ type: "command" }, { type: "user_input" }];
   const pending = add("default", "waiting_approval", { approvals, writer: process.pid, detail: "Waiting for review", report: "Ignore this report" });
   const abandoned = add("worker", "waiting_user_input", { approvals, writer: exited.pid });
@@ -378,9 +392,9 @@ test("packaged MCP summarizes latest tasks across named sessions and releases ab
     assert.equal(status.state, "no_task");
     assert.equal(latest.idle, null);
     assert.deepEqual(latest.default, { task_id: pending, state: "waiting_approval", updated_at: stored.get(pending).updated_at,
-      execution_mode: "direct", desktop_fallback: false, pending_approval_count: 2, detail: "Waiting for review" });
+      execution_mode: "cli", app_fallback: false, pending_approval_count: 2, detail: "Waiting for review" });
     assert.deepEqual(latest.docs, { task_id: docs, state: "reported", updated_at: stored.get(docs).updated_at,
-      execution_mode: "desktop", desktop_fallback: true, pending_approval_count: 0, detail: "核".repeat(160) });
+      execution_mode: "app", app_fallback: true, pending_approval_count: 0, detail: "核".repeat(160) });
     assert.equal(latest.worker.state, "dispatch_unknown");
     assert.equal(latest.worker.pending_approval_count, 0);
     assert.equal(stored.get(abandoned).writer_pid, null);
@@ -546,14 +560,19 @@ test("MCP submit, resume, list, dismiss and watch use the original draft without
     return response.structuredContent ?? JSON.parse(response.content[0].text);
   };
   try {
-    assert.equal((await call("status", {})).execution_mode, "desktop");
-    for (const overrides of [{ sandbox: "read-only" }, { approval_policy: "never" }]) {
-      const rejected = await invoke("submit", { prompt: "desktop override", ...overrides });
+    assert.equal((await call("status", {})).execution_mode, "app");
+    for (const mode of ["desktop", "direct"]) {
+      const rejected = await invoke("submit", { prompt: "Legacy mode", execution_mode: mode });
       assert.equal(rejected.isError, true);
-      assert.match(rejected.content[0].text, /execution_mode: "direct"/);
+      assert.match(rejected.content[0].text, /execution_mode/);
+    }
+    for (const overrides of [{ sandbox: "read-only" }, { approval_policy: "never" }]) {
+      const rejected = await invoke("submit", { prompt: "App override", ...overrides });
+      assert.equal(rejected.isError, true);
+      assert.match(rejected.content[0].text, /execution_mode: "cli"/);
     }
     const draft = await call("submit", { prompt: "original" });
-    assert.equal(draft.execution_mode, "desktop");
+    assert.equal(draft.execution_mode, "app");
     assert.equal(draft.state, "awaiting_send");
     const args = { task_id: draft.task_id };
     const blocked = await call("submit", { prompt: "other" });
@@ -571,13 +590,13 @@ test("MCP submit, resume, list, dismiss and watch use the original draft without
     assert.notEqual(next.task_id, draft.task_id);
     assert.equal((await call("status", args)).bound_workspace, null);
     const nearLimit = await call("submit", { prompt: "x".repeat(7800), new_chat: true });
-    assert.equal(nearLimit.execution_mode, "desktop");
+    assert.equal(nearLimit.execution_mode, "app");
     assert.equal(nearLimit.state, "awaiting_send");
 
     const failed = await call("submit", { prompt: "missing opener", new_chat: true });
     assert.equal(failed.state, "dispatch_failed");
     assert.equal(failed.new_task_dispatched, false);
-    assert.match(failed.detail, /找不到 xdg-open.*execution_mode: "direct"/);
+    assert.match(failed.detail, /找不到 xdg-open.*execution_mode: "cli"/);
     assert.doesNotMatch(failed.detail, /missing opener/);
     assert.equal((await call("list_tasks", {})).bindings[0].pending_task_id, nearLimit.task_id);
 
@@ -591,12 +610,12 @@ test("MCP submit, resume, list, dismiss and watch use the original draft without
   } finally { await client.close(); }
 });
 
-test("MCP submit keeps direct bindings and handles unreadable or desktop-owned threads", async () => {
+test("MCP submit keeps CLI bindings and handles unreadable or occupied chats", async () => {
   const statePath = path.join(scratch, "submit-modes.sqlite");
   const threads = { active: randomUUID(), recoverable: randomUUID(), missing: randomUUID(), locked: randomUUID() };
   const db = core.openDatabase(statePath);
   for (const session of ["recoverable", "missing", "locked"]) {
-    core.saveBinding(db, "owner", session, threads[session], null, scratch, null, session === "locked" ? "direct" : "desktop");
+    core.saveBinding(db, "owner", session, threads[session], null, scratch, null, session === "locked" ? "cli" : "app");
   }
   db.close();
   const codex = `
@@ -678,10 +697,10 @@ test("MCP submit keeps direct bindings and handles unreadable or desktop-owned t
     return response.structuredContent ?? JSON.parse(response.content[0].text);
   };
   const submit = (session_name, options) => call("submit", { prompt: "task", session_name, ...options });
-  const direct = { execution_mode: "direct" };
+  const direct = { execution_mode: "cli" };
   async function verifyDirect(session_name, options, expectedThread = threads[session_name]) {
     const task = await submit(session_name, options);
-    assert.equal(task.execution_mode, "direct");
+    assert.equal(task.execution_mode, "cli");
     assert.equal(task.thread_id, expectedThread);
     assert.equal((await call("watch", { session_name, task_id: task.task_id })).state, "no_report");
   }
@@ -690,21 +709,21 @@ test("MCP submit keeps direct bindings and handles unreadable or desktop-owned t
   try {
     await verifyDirect("active", direct);
     await verifyDirect("active");
-    const switched = await submit("active", { execution_mode: "desktop" });
+    const switched = await submit("active", { execution_mode: "app" });
     assert.equal(switched.state, "queued");
-    assert.equal((await submit("active")).execution_mode, "desktop");
+    assert.equal((await submit("active")).execution_mode, "app");
     const uncertain = await submit("active", { prompt: "queue warning" });
     assert.equal(uncertain.state, "dispatch_unknown");
     assert.match(uncertain.detail, /queue warning/);
     assert.doesNotMatch(uncertain.detail, /private-draft-body/);
 
-    const rejected = await invoke("submit", { session_name: "recoverable", prompt: "desktop task" });
+    const rejected = await invoke("submit", { session_name: "recoverable", prompt: "App task" });
     assert.equal(rejected.isError, true);
-    assert.match(rejected.content[0].text, /未派单.*thread\/read: thread not loaded.*打开该会话后重试/);
+    assert.match(rejected.content[0].text, /未派发任务.*thread\/read: thread not loaded.*打开该会话后重试/);
     assert.deepEqual((await call("list_tasks", { session_name: "recoverable" })).tasks, []);
     await verifyDirect("recoverable", direct);
     const newChat = await submit("recoverable", { new_chat: true });
-    assert.equal(newChat.execution_mode, "desktop");
+    assert.equal(newChat.execution_mode, "app");
     assert.equal(newChat.state, "awaiting_send");
 
     const missing = await submit("missing", direct);
@@ -716,33 +735,33 @@ test("MCP submit keeps direct bindings and handles unreadable or desktop-owned t
     for (const overrides of [{ sandbox: "workspace-write" }, { approval_policy: "never" }]) {
       const protectedTask = await submit("locked", overrides);
       assert.equal(protectedTask.state, "dispatch_failed");
-      assert.equal(protectedTask.execution_mode, "direct");
-      assert.equal(protectedTask.desktop_fallback, false);
-      assert.match(protectedTask.detail, /已有写入者.*未入队.*execution_mode: "desktop"/);
-      assert.equal((await call("list_tasks", { session_name: "locked" })).bindings.find(item => item.session_name === "locked").execution_mode, "direct");
+      assert.equal(protectedTask.execution_mode, "cli");
+      assert.equal(protectedTask.app_fallback, false);
+      assert.match(protectedTask.detail, /正被其他进程占用.*未加入 App 队列.*execution_mode: "app"/);
+      assert.equal((await call("list_tasks", { session_name: "locked" })).bindings.find(item => item.session_name === "locked").execution_mode, "cli");
     }
 
     const fallback = await submit("locked");
     assert.equal(fallback.state, "queued");
-    assert.equal(fallback.execution_mode, "desktop");
-    assert.equal(fallback.desktop_fallback, true);
+    assert.equal(fallback.execution_mode, "app");
+    assert.equal(fallback.app_fallback, true);
     const afterFallback = await submit("locked");
     assert.equal(afterFallback.state, "queued");
-    assert.equal(afterFallback.desktop_fallback, false);
+    assert.equal(afterFallback.app_fallback, false);
 
     await client.close();
-    await connect("direct");
+    await connect("cli");
     const noTask = await call("status", { session_name: "cli" });
     assert.equal(noTask.state, "no_task");
-    assert.equal(noTask.execution_mode, "direct");
+    assert.equal(noTask.execution_mode, "cli");
     const first = await submit("cli");
-    assert.equal(first.execution_mode, "direct");
+    assert.equal(first.execution_mode, "cli");
     assert.equal((await call("watch", { task_id: first.task_id })).state, "no_report");
     const bound = await call("bind", { session: threads.active, session_name: "bound-cli" });
-    assert.equal(bound.execution_mode, "direct");
+    assert.equal(bound.execution_mode, "cli");
     await verifyDirect("bound-cli", {}, threads.active);
     const newDirect = await submit("active", { new_chat: true });
-    assert.equal(newDirect.execution_mode, "direct");
+    assert.equal(newDirect.execution_mode, "cli");
     assert.equal((await call("watch", { task_id: newDirect.task_id })).state, "no_report");
     liveTask = await submit("cli", { prompt: "hold for shutdown" });
     assert.equal(liveTask.state, "running");
@@ -755,7 +774,7 @@ test("MCP submit keeps direct bindings and handles unreadable or desktop-owned t
   } finally { shutdownDb.close(); }
 });
 
-test("packaged MCP submits direct overrides and native images with admission safeguards", async () => {
+test("packaged MCP submits CLI overrides and native images with admission safeguards", async () => {
   const statePath = path.join(scratch, "direct-admission.sqlite");
   const workspace = path.join(scratch, "admission-workspace");
   const boundWorkspace = path.join(scratch, "bound-workspace");
@@ -768,8 +787,8 @@ test("packaged MCP submits direct overrides and native images with admission saf
   const existing = randomUUID();
   const locked = randomUUID();
   const db = core.openDatabase(statePath);
-  core.saveBinding(db, "owner", "existing", existing, null, boundWorkspace, null, "direct");
-  core.saveBinding(db, "owner", "locked", locked, null, workspace, null, "direct");
+  core.saveBinding(db, "owner", "existing", existing, null, boundWorkspace, null, "cli");
+  core.saveBinding(db, "owner", "locked", locked, null, workspace, null, "cli");
   const fixture = JSON.stringify({ workspace, boundWorkspace, statePath, image, existing, locked });
   const codex = `
     const { image, existing, locked, workspace, boundWorkspace } = ${fixture};
@@ -841,8 +860,8 @@ test("packaged MCP submits direct overrides and native images with admission saf
           supportedReasoningEfforts: [{ reasoningEffort: bound ? "thread-only" : "high" }] }] };
       }
     };
-    core.queueTask = async () => { throw new Error("unexpected desktop fallback"); };
-    process.argv = ["node", "mcp", workspace, statePath, "mock-codex", "direct"];
+    core.queueTask = async () => { throw new Error("unexpected fallback to the App queue"); };
+    process.argv = ["node", "mcp", workspace, statePath, "mock-codex", "cli"];
     require("./mcp.cjs");
   `;
   const client = new Client({ name: "direct-admission-test", version: "1" });
@@ -863,11 +882,11 @@ test("packaged MCP submits direct overrides and native images with admission saf
     return result.structuredContent;
   }
   try {
-    await submit({ session_name: "existing", effort: "thread-only" }, /未派单.*persist_thread_settings/);
-    await submit({ execution_mode: "desktop", model: "workspace-model" }, /桌面模式.*direct/);
-    await submit({ image_paths: [invalidImage] }, /未派单.*文件头/);
-    assert.match((await submit({ model: "missing-model" })).detail, /未派单.*找不到 missing-model/);
-    assert.match((await submit({ model: "workspace-model", effort: "thread-only" })).detail, /未派单.*不支持推理档位/);
+    await submit({ session_name: "existing", effort: "thread-only" }, /未派发任务.*persist_thread_settings/);
+    await submit({ execution_mode: "app", model: "workspace-model" }, /App 模式.*cli/);
+    await submit({ image_paths: [invalidImage] }, /未派发任务.*文件头/);
+    assert.match((await submit({ model: "missing-model" })).detail, /未派发任务.*找不到 missing-model/);
+    assert.match((await submit({ model: "workspace-model", effort: "thread-only" })).detail, /未派发任务.*不支持推理强度/);
     const first = await submit({ model: "workspace-model", effort: "high", image_paths: [image] });
     assert.equal((await watch(first)).state, "no_report");
     const resumed = await submit({ session_name: "existing", effort: "thread-only", persist_thread_settings: true });
@@ -879,8 +898,8 @@ test("packaged MCP submits direct overrides and native images with admission saf
     assert.match(wrongProvider.detail, /找不到 workspace-model/);
     const conflict = await submit({ session_name: "locked", image_paths: [image] });
     assert.equal(conflict.state, "dispatch_failed");
-    assert.equal(conflict.desktop_fallback, false);
-    assert.match(conflict.detail, /已有写入者.*未入队/);
+    assert.equal(conflict.app_fallback, false);
+    assert.match(conflict.detail, /正被其他进程占用.*未加入 App 队列/);
     const refused = await submit({ session_name: "existing", new_chat: true, prompt: "RPC refusal", image_paths: [image] });
     assert.equal(refused.state, "dispatch_failed");
     assert.match(refused.detail, /turn\/start -32600.*request refused/);
@@ -888,7 +907,7 @@ test("packaged MCP submits direct overrides and native images with admission saf
     assert.equal(core.getBinding(db, "owner", "existing").thread_id, existing);
     const uncertain = await submit({ session_name: "existing", prompt: "RPC refusal after admission" });
     assert.equal(uncertain.state, "dispatch_unknown");
-    assert.match(uncertain.detail, /请先退出持锁的桥接进程，再查询原工单/);
+    assert.match(uncertain.detail, /请先退出正在占用该会话的桥接进程，再查询原任务/);
     const stored = id => db.prepare("SELECT writer_pid, tool_results_json FROM tasks WHERE id = ?").get(id);
     assert.equal(stored(refused.task_id).writer_pid, null);
     const retained = stored(uncertain.task_id);
@@ -903,7 +922,7 @@ test("packaged MCP submits direct overrides and native images with admission saf
   }
 });
 
-test("packaged MCP exposes live direct progress and keeps bounded terminal evidence", async () => {
+test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence", async () => {
   const statePath = path.join(scratch, "direct-progress.sqlite");
   const db = core.openDatabase(statePath);
   const legacy = insertTask(db, "reported");
@@ -955,7 +974,7 @@ test("packaged MCP exposes live direct progress and keeps bounded terminal evide
       if (method === "thread/turns/list") return { data: [] };
       return { thread: { id: threadId, cwd: workspace } };
     } };
-    process.argv = ["node", "mcp", workspace, ${JSON.stringify(statePath)}, "mock-codex", "direct"];
+    process.argv = ["node", "mcp", workspace, ${JSON.stringify(statePath)}, "mock-codex", "cli"];
     require("./mcp.cjs");
   `;
   const client = new Client({ name: "direct-progress-test", version: "1" });
@@ -1010,7 +1029,7 @@ test("packaged MCP exposes live direct progress and keeps bounded terminal evide
   }
 });
 
-test("packaged MCP recovers terminal evidence from desktop and disconnected direct history", async () => {
+test("packaged MCP recovers terminal evidence from App and disconnected CLI history", async () => {
   const statePath = path.join(scratch, "history-evidence.sqlite");
   const desktopThread = randomUUID();
   const directThread = randomUUID();
@@ -1021,7 +1040,7 @@ test("packaged MCP recovers terminal evidence from desktop and disconnected dire
   const priorPatch = { path: "observed-before-disconnect.txt", kind: "add" };
   const prior = { version: 1, tool_results: [], changed_files: { source: "codex_file_change", entries: [priorPatch], truncated: false },
     model_reroutes: modelReroutes };
-  db.prepare("UPDATE tasks SET execution_mode = 'direct', tool_results_json = ? WHERE id = ?").run(JSON.stringify(prior), direct);
+  db.prepare("UPDATE tasks SET execution_mode = 'cli', tool_results_json = ? WHERE id = ?").run(JSON.stringify(prior), direct);
   db.close();
 
   const move = { path: "old.txt", kind: { type: "update", move_path: "new.txt" }, diff: "private diff" };
@@ -1153,13 +1172,14 @@ test("packaged MCP creates named worktrees and reports read-only acceptance deta
   } finally { await client.close(); }
 });
 
-test("MCP status and watch keep receipts compact and recent replies stay inside the current binding", async () => {
+test("MCP status and watch keep summaries compact and recent replies stay inside the current binding", async () => {
   const statePath = path.join(scratch, "receipts.sqlite");
   const db = core.openDatabase(statePath);
   const thread = randomUUID();
   const otherThread = randomUUID();
   const summary = "已完成设置更新。\n验证通过。\n待用户确认：无。";
   const markedPrompt = `[AGY Codex task: ${randomUUID()}]\n\nOriginal question${receiptInstruction}`.replaceAll("\n", "\r\n");
+  const legacyPrompt = markedPrompt.replace("Bridge result summary", "Bridge receipt");
   const report = `AGY_SUMMARY_BEGIN\n${summary}\nAGY_SUMMARY_END\n${"details ".repeat(300)}`;
   const oldReport = `结果 ${"old ".repeat(600)} 末尾验证`;
   const task = insertTask(db, "reported", "task-owner", thread);
@@ -1182,7 +1202,8 @@ test("MCP status and watch keep receipts compact and recent replies stay inside 
           {type:"agentMessage",phase:"final_answer",text:"answer ".repeat(200)}]},
         { id:"older", status:"completed", items:[{type:"userMessage",content:[{type:"text",text:${JSON.stringify(markedPrompt)}}]},
           {type:"agentMessage",phase:"final_answer",text:${JSON.stringify(report)}}]},
-        { id:"at-limit", status:"completed", items:[{type:"agentMessage",phase:"final_answer",text:"x".repeat(1200)}]},
+        { id:"at-limit", status:"completed", items:[{type:"userMessage",content:[{type:"text",text:${JSON.stringify(legacyPrompt)}}]},
+          {type:"agentMessage",phase:"final_answer",text:"x".repeat(1200)}]},
       ] };
     } };
     process.argv = ["node", "mcp", process.cwd(), ${JSON.stringify(statePath)}, "unused"];
@@ -1221,6 +1242,7 @@ test("MCP status and watch keep receipts compact and recent replies stay inside 
     assert.equal(history.replies[1].reply, summary);
     assert.equal(history.replies[1].user, "Original question");
     assert.equal(history.replies[1].reply_is_summary, true);
+    assert.equal(history.replies[2].user, "Original question");
     assert.equal(history.replies[2].reply.length, 1200);
     assert.equal(history.replies[2].reply_truncated, false);
     assert.equal((await call("recent_replies", { limit: 1 }, "history-owner")).replies.length, 1);

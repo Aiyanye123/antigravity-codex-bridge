@@ -118,7 +118,7 @@ test("follow-up requires the original owner and bound chat", (t) => {
   saveBinding(db, "owner", "default", "thread-a", null, null, null);
   assert.equal(validateFollowUp(db, "owner", id, false), "thread-a");
   assert.throws(() => validateFollowUp(db, "owner", id, true), /新开会话/);
-  assert.throws(() => validateFollowUp(db, "another-owner", id, false), /原工单/);
+  assert.throws(() => validateFollowUp(db, "another-owner", id, false), /原任务/);
   saveBinding(db, "owner", "default", "thread-b", null, null, null);
   assert.throws(() => validateFollowUp(db, "owner", id, false), /换绑或解绑/);
   db.prepare("DELETE FROM bindings WHERE owner = 'owner'").run();

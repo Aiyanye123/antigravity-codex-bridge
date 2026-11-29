@@ -16,12 +16,12 @@ const bindingsSchema = `CREATE TABLE IF NOT EXISTS bindings (
   worktree_path TEXT,
   worktree_branch TEXT,
   worktree_base_commit TEXT,
-  execution_mode TEXT NOT NULL DEFAULT 'desktop',
+  execution_mode TEXT NOT NULL DEFAULT 'app',
   PRIMARY KEY (owner, session_name)
 )`;
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const taskMarker = new RegExp(`^\\[AGY Codex task: (${uuid})\\]\\r?\\n`, "i");
-// Clearing only a stored receipt is retention housekeeping, not a task update.
+// Clearing a stored reply should leave the task's last update time intact.
 const taskChangedTrigger = `CREATE TRIGGER task_changed AFTER UPDATE OF state, detail, turn_id, thread_id, report ON tasks
     WHEN NEW.state IS NOT OLD.state OR NEW.detail IS NOT OLD.detail OR NEW.turn_id IS NOT OLD.turn_id
       OR NEW.thread_id IS NOT OLD.thread_id OR (NEW.report IS NOT OLD.report AND NEW.report IS NOT NULL) BEGIN
@@ -70,7 +70,7 @@ function openDatabase(path) {
       detail TEXT,
       dispatch_deadline INTEGER,
       draft_prompt TEXT,
-      execution_mode TEXT NOT NULL DEFAULT 'desktop',
+      execution_mode TEXT NOT NULL DEFAULT 'app',
       desktop_fallback INTEGER NOT NULL DEFAULT 0,
       writer_pid INTEGER,
       approvals_json TEXT,
@@ -82,7 +82,7 @@ function openDatabase(path) {
   const columns = {
     dispatch_deadline: "INTEGER", draft_prompt: "TEXT", created_at: "TEXT", updated_at: "TEXT",
     session_name: `TEXT NOT NULL DEFAULT '${defaultSession}'`,
-    execution_mode: "TEXT NOT NULL DEFAULT 'desktop'",
+    execution_mode: "TEXT NOT NULL DEFAULT 'app'",
     desktop_fallback: "INTEGER NOT NULL DEFAULT 0",
     writer_pid: "INTEGER",
     approvals_json: "TEXT",
@@ -103,11 +103,25 @@ function openDatabase(path) {
           DROP TABLE legacy_bindings;
         `);
       } else if (!currentBindings.has("execution_mode")) {
-        database.exec("ALTER TABLE bindings ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'desktop'");
+        database.exec("ALTER TABLE bindings ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'app'");
       }
       const current = tableColumns();
       for (const [name, type] of Object.entries(columns)) {
         if (!current.has(name)) database.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type}`);
+      }
+    });
+  }
+  const legacyModes = database.prepare(`
+    SELECT 1 FROM bindings WHERE execution_mode IN ('desktop', 'direct')
+    UNION ALL SELECT 1 FROM tasks WHERE execution_mode IN ('desktop', 'direct') LIMIT 1
+  `);
+  if (legacyModes.get()) {
+    transaction(database, () => {
+      for (const table of ["bindings", "tasks"]) {
+        database.exec(`
+          UPDATE ${table} SET execution_mode = CASE execution_mode WHEN 'desktop' THEN 'app' ELSE 'cli' END
+          WHERE execution_mode IN ('desktop', 'direct')
+        `);
       }
     });
   }
@@ -149,7 +163,7 @@ function getBinding(database, owner, sessionName = defaultSession) {
   return database.prepare("SELECT * FROM bindings WHERE owner = ? AND session_name = ?").get(owner, sessionName);
 }
 
-function saveBinding(database, owner, sessionName, threadId, pendingTaskId, workspace, worktree, executionMode = "desktop") {
+function saveBinding(database, owner, sessionName, threadId, pendingTaskId, workspace, worktree, executionMode = "app") {
   database.prepare(`
     INSERT INTO bindings (owner, session_name, thread_id, pending_task_id, workspace,
       repo_root, worktree_path, worktree_branch, worktree_base_commit, execution_mode)
@@ -194,7 +208,7 @@ function recordResult(database, taskId, state, report, detail = null, toolResult
 }
 
 async function startDesktop(uri, { platform = process.platform, spawnProcess = spawn, env = process.env, timeout = 10000 } = {}) {
-  const directHint = '没有可用桌面时，可指定 execution_mode: "direct"。';
+  const cliHint = '没有可用图形界面时，可指定 execution_mode: "cli" 切换到 Codex CLI 模式。';
   let command;
   let args = [uri];
   if (platform === "win32") {
@@ -207,10 +221,10 @@ async function startDesktop(uri, { platform = process.platform, spawnProcess = s
   } else if (platform === "linux") {
     command = "xdg-open";
   } else {
-    throw new Error(`当前平台没有 Codex 桌面打开器。${directHint}`);
+    throw new Error(`当前平台缺少打开 Codex App 所需的程序。${cliHint}`);
   }
 
-  const failed = reason => new Error(`未打开 Codex 桌面草稿：${reason}。${directHint}`);
+  const failed = reason => new Error(`未打开 App 草稿：${reason}。${cliHint}`);
   const launchError = error => failed(error.code === "ENOENT" ? `找不到 ${command}` : `无法启动 ${command}`);
   let child;
   try {
@@ -233,7 +247,7 @@ async function startDesktop(uri, { platform = process.platform, spawnProcess = s
       }
     });
     timer = setTimeout(() => {
-      // xdg-open can stay alive while the desktop application is already open.
+      // xdg-open can stay alive after Codex App has opened.
       child.unref();
       reject(unconfirmedDesktop("打开器响应超时"));
     }, timeout);
@@ -242,8 +256,8 @@ async function startDesktop(uri, { platform = process.platform, spawnProcess = s
 }
 
 function unconfirmedDesktop(reason) {
-  return Object.assign(new Error(`桌面草稿状态未确认：${reason}。请先在 Codex App 检查原草稿，避免重复发送。`), {
-    code: "DESKTOP_OPEN_UNCONFIRMED",
+  return Object.assign(new Error(`App 草稿状态未确认：${reason}。请先在 Codex App 检查原草稿，避免重复发送。`), {
+    code: "APP_OPEN_UNCONFIRMED",
   });
 }
 

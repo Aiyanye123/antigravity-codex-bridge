@@ -3,7 +3,8 @@ const recentReplyLimit = 1200;
 const summaryStart = "AGY_SUMMARY_BEGIN";
 const summaryEnd = "AGY_SUMMARY_END";
 
-export const receiptInstruction = `\n\nBridge receipt: begin your final reply with a short ${summaryStart} / ${summaryEnd} block (markers on separate lines). List actual results, verification evidence, and anything unfinished or requiring the user. Put details after the block.`;
+export const receiptInstruction = `\n\nBridge result summary: begin your final reply with a short ${summaryStart} / ${summaryEnd} block (markers on separate lines). List actual results, verification evidence, and anything unfinished or requiring the user. Put details after the block.`;
+const legacyReceiptInstruction = receiptInstruction.replace("Bridge result summary", "Bridge receipt");
 
 export function excerpt(text, limit) {
   if (text.length <= limit) return text;
@@ -55,7 +56,7 @@ export async function recentReplies(reader, threadId, limit, signal) {
       const user = turn.items.find(item => item.type === "userMessage")?.content
         ?.filter(item => item.type === "text").map(item => item.text).join("\n") ?? "";
       const cleanUser = user.replaceAll("\r\n", "\n").replace(/^\[AGY Codex task: [a-f0-9-]+\]\n/i, "")
-        .replace(receiptInstruction, "").trim();
+        .replace(receiptInstruction, "").replace(legacyReceiptInstruction, "").trim();
       const budgeted = summaryBlock(answer) || answer;
       replies.push({ turn_id: turn.id, user: excerpt(cleanUser, 240), reply: excerpt(budgeted, recentReplyLimit),
         reply_truncated: budgeted.length > recentReplyLimit, reply_is_summary: budgeted !== answer });

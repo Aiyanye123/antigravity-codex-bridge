@@ -29,7 +29,7 @@ export async function validateModelOverrides(reader, workspace, { model, effort,
     ? { model: resumed.model, model_provider: resumed.modelProvider }
     : await readModelConfiguration(reader, workspace);
   const name = model ?? settings.model;
-  if (resumed && !name) throw new Error("Codex 未返回绑定会话的模型，无法核对推理档位。");
+  if (resumed && !name) throw new Error("Codex 未返回绑定会话的模型，无法核对推理强度。");
   if (resumed && !settings.model_provider) throw new Error("Codex 未返回绑定会话的模型提供商，无法核对模型设置。");
   let cursor;
   for (;;) {
@@ -37,14 +37,14 @@ export async function validateModelOverrides(reader, workspace, { model, effort,
     const entry = models.find(entry => name ? entry.model === name || entry.id === name : entry.isDefault);
     if (entry) {
       if (effort && !entry.supportedReasoningEfforts.some(option => option.reasoningEffort === effort)) {
-        throw new Error(`模型 ${entry.model} 不支持推理档位 ${effort}。`);
+        throw new Error(`模型 ${entry.model} 不支持推理强度 ${effort}。`);
       }
       return model ? entry.model : undefined;
     }
     if (!nextCursor || nextCursor === cursor) break;
     cursor = nextCursor;
   }
-  throw new Error(name ? `Codex 模型目录中找不到 ${name}。` : "Codex 模型目录未提供默认模型，无法核对推理档位。");
+  throw new Error(name ? `Codex 模型目录中找不到 ${name}。` : "Codex 模型目录未提供默认模型，无法核对推理强度。");
 }
 
 export async function listCodexModels(reader, workspace, options) {
