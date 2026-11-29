@@ -116,7 +116,7 @@ The final `watch` receipt and `status` with `report_mode: "summary"` or `"full"`
 
 ### Run tasks in parallel
 
-Keep using the default session for everyday work. For parallel work, ask Antigravity to send each task to a different named session, such as `docs` and `feature-a`. Name the same session when checking progress, reopening its draft, or following up. Ask for all bindings to see each session's chat and working directory. Existing bindings and tasks are assigned to `default` when the database upgrades.
+Keep using the default session for everyday work. For parallel work, ask Antigravity to send each task to a different named session, such as `docs` and `feature-a`. Name the same session when reopening its draft or following up. The `bindings` overview shows each binding's chat, working directory, latest task state, and number of pending approvals or questions. To see recent tasks across sessions in one list, ask Antigravity to use `list_tasks` with `all_sessions: true` and omit `session_name`. Existing bindings and tasks are assigned to `default` when the database upgrades.
 
 To isolate changes, ask for a new session in a Git worktree. Git must be on PATH and the current checkout must have a commit. The bridge creates a sibling of the main checkout named like `MyProject-agy-<task-id>`, on branch `agy/<task-id>` from the current checkout's HEAD. Uncommitted files stay in the current checkout. You can also bind a chat that already uses a worktree. Unbinding or dismissing a task leaves the worktree and branch on disk for you to merge or clean up.
 

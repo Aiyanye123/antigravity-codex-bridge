@@ -324,6 +324,81 @@ test("failed initialize is discarded and next call starts a fresh reader with bo
   } finally { await reader.close(); }
 });
 
+test("packaged MCP summarizes latest tasks across named sessions and releases abandoned writers", async () => {
+  const statePath = path.join(scratch, "session-overview.sqlite");
+  const exited = spawnSync(process.execPath, ["-e", ""]);
+  assert.ifError(exited.error);
+  assert.equal(exited.status, 0);
+  const db = core.openDatabase(statePath);
+  const sessions = Object.fromEntries(["default", "docs", "worker", "idle"].map(name => [name, randomUUID()]));
+  for (const [name, thread] of Object.entries(sessions)) {
+    core.saveBinding(db, "owner", name, thread, null, scratch, null, "direct");
+  }
+  const insert = db.prepare(`
+    INSERT INTO tasks (id, owner, session_name, workspace, thread_id, state, execution_mode, desktop_fallback,
+      approvals_json, writer_pid, detail, report)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const add = (name, state, { owner = "owner", mode = "direct", fallback = 0,
+    approvals = null, writer = null, detail = null, report = null } = {}) => {
+    const id = randomUUID();
+    insert.run(id, owner, name, scratch, sessions[name], state, mode, fallback,
+      approvals && JSON.stringify(approvals), writer, detail, report);
+    return id;
+  };
+  const older = add("default", "reported");
+  const docs = add("docs", "reported", { mode: "desktop", fallback: 1, report: `AGY_SUMMARY_BEGIN\n${"核".repeat(180)}\nAGY_SUMMARY_END\nFull report` });
+  const approvals = [{ type: "command" }, { type: "user_input" }];
+  const pending = add("default", "waiting_approval", { approvals, writer: process.pid, detail: "Waiting for review", report: "Ignore this report" });
+  const abandoned = add("worker", "waiting_user_input", { approvals, writer: exited.pid });
+  add("default", "failed", { owner: "other-owner" });
+
+  const program = `
+    const core = require("./core.cjs");
+    const workspace = ${JSON.stringify(scratch)};
+    core.CodexReader = class { close() {} async read(method, { threadId }) {
+      if (method !== "thread/read" || threadId !== ${JSON.stringify(sessions.idle)}) throw new Error("unexpected history read");
+      return { thread: { id: threadId, cwd: workspace } };
+    } };
+    process.argv = ["node", "mcp", workspace, ${JSON.stringify(statePath)}, "mock-codex"];
+    require("./mcp.cjs");
+  `;
+  const client = new Client({ name: "session-overview-test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
+  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  const call = async (name, args) => {
+    const result = await invoke(name, args);
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return result.structuredContent;
+  };
+  try {
+    const status = await call("status", { session_name: "idle" });
+    const latest = Object.fromEntries(status.bindings.map(binding => [binding.session_name, binding.latest_task]));
+    const stored = db.prepare("SELECT updated_at, writer_pid FROM tasks WHERE id = ?");
+    assert.equal(status.state, "no_task");
+    assert.equal(latest.idle, null);
+    assert.deepEqual(latest.default, { task_id: pending, state: "waiting_approval", updated_at: stored.get(pending).updated_at,
+      execution_mode: "direct", desktop_fallback: false, pending_approval_count: 2, detail: "Waiting for review" });
+    assert.deepEqual(latest.docs, { task_id: docs, state: "reported", updated_at: stored.get(docs).updated_at,
+      execution_mode: "desktop", desktop_fallback: true, pending_approval_count: 0, detail: "核".repeat(160) });
+    assert.equal(latest.worker.state, "dispatch_unknown");
+    assert.equal(latest.worker.pending_approval_count, 0);
+    assert.equal(stored.get(abandoned).writer_pid, null);
+
+    const all = await call("list_tasks", { all_sessions: true, limit: 3 });
+    assert.deepEqual(all.tasks.map(task => task.task_id), [abandoned, pending, docs]);
+    assert.deepEqual(all.bindings, status.bindings);
+    const single = await call("list_tasks", {});
+    assert.deepEqual(single.tasks.map(task => task.task_id), [pending, older]);
+    const conflicting = await invoke("list_tasks", { all_sessions: true, session_name: "default" });
+    assert.equal(conflicting.isError, true);
+    assert.match(conflicting.content[0].text, /all_sessions.*session_name.*互斥/);
+  } finally {
+    await client.close();
+    db.close();
+  }
+});
+
 test("packaged MCP lists workspace Codex models and indexed threads with bounded, private output", async () => {
   const workspace = path.join(scratch, "discovery workspace");
   mkdirSync(workspace);

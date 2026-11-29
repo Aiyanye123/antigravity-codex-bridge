@@ -6,7 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import core from "../core.cjs";
 import {
-  assertNoDirectWriter, bindingStatus, clearExpiredReports, dismissTask, dispatchLeaseMs, listTasks, ongoing,
+  assertNoDirectWriter, bindingStatus, clearExpiredReports, dismissTask, dispatchLeaseMs, latestTasksBySession, listTasks, ongoing,
   readWithRetry, refreshTask, releaseAbandonedWriter, taskIdsForTurn, validateFollowUp, waitingForUser,
 } from "./task-state.mjs";
 import { excerpt, receiptInstruction, recentReplies, reportFields } from "./receipt.mjs";
@@ -68,7 +68,11 @@ function taskInSession(owner, id, sessionName) {
 }
 
 async function bindingOverview(owner) {
+  const writers = database.prepare("SELECT id, writer_pid, state, detail FROM tasks WHERE owner = ? AND writer_pid IS NOT NULL")
+    .all(owner);
+  for (const writer of writers) releaseAbandonedWriter(database, writer);
   const rows = database.prepare("SELECT * FROM bindings WHERE owner = ? ORDER BY session_name").all(owner);
+  const latestTasks = latestTasksBySession(database, owner);
   return Promise.all(rows.map(async row => {
     let directory = row.workspace;
     if (directory === null && row.thread_id) {
@@ -78,6 +82,7 @@ async function bindingOverview(owner) {
     return {
       session_name: row.session_name, thread_id: row.thread_id, pending_task_id: row.pending_task_id,
       workspace: directory, worktree: bindingWorktree(row), execution_mode: row.execution_mode,
+      latest_task: latestTasks.get(row.session_name) ?? null,
     };
   }));
 }
@@ -614,14 +619,17 @@ server.registerTool("status", {
 });
 
 server.registerTool("list_tasks", {
-  description: "列出目标子会话最近的工单，以及当前对话的全部子会话绑定。",
-  inputSchema: { limit: z.number().int().min(1).max(100).default(10), session_name: sessionNameParam },
-}, async ({ limit, session_name: sessionName = defaultSession }, context) => {
+  description: "列出目标子会话最近的工单，或用 all_sessions=true 汇总当前对话全部子会话。返回各绑定的最新工单概览。",
+  inputSchema: {
+    limit: z.number().int().min(1).max(100).default(10),
+    session_name: sessionNameParam,
+    all_sessions: z.boolean().optional(),
+  },
+}, async ({ limit, session_name: sessionName, all_sessions: allSessions = false }, context) => {
   const owner = conversationOwner(context);
-  const writers = database.prepare("SELECT id, writer_pid, state, detail FROM tasks WHERE owner = ? AND session_name = ? AND writer_pid IS NOT NULL")
-    .all(owner, sessionName);
-  for (const writer of writers) releaseAbandonedWriter(database, writer);
-  return reply({ tasks: listTasks(database, owner, limit, sessionName), bindings: await bindingOverview(owner) });
+  if (allSessions && sessionName !== undefined) throw new Error("all_sessions: true 与 session_name 互斥，请只指定其中一个。");
+  const bindings = await bindingOverview(owner);
+  return reply({ tasks: listTasks(database, owner, limit, allSessions ? null : sessionName), bindings });
 });
 
 server.registerTool("recent_replies", {

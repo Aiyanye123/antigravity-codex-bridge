@@ -70,9 +70,25 @@ export function listTasks(database, owner, limit, sessionName = defaultSession) 
   return database.prepare(`
     SELECT id AS task_id, session_name, state, workspace, thread_id, created_at, updated_at,
       execution_mode, desktop_fallback, approvals_json, substr(coalesce(detail, report, ''), 1, 240) AS detail
-    FROM tasks WHERE owner = ? AND session_name = ? ORDER BY rowid DESC LIMIT ?
-  `).all(owner, sessionName, limit).map(({ approvals_json, desktop_fallback, ...task }) => ({
+    FROM tasks WHERE owner = ? AND (? IS NULL OR session_name = ?) ORDER BY rowid DESC LIMIT ?
+  `).all(owner, sessionName, sessionName, limit).map(({ approvals_json, desktop_fallback, ...task }) => ({
     ...task, desktop_fallback: Boolean(desktop_fallback), approvals: approvals_json ? JSON.parse(approvals_json) : [],
+  }));
+}
+
+export function latestTasksBySession(database, owner) {
+  const rows = database.prepare(`
+    SELECT task.session_name, task.id AS task_id, task.state, task.updated_at, task.execution_mode,
+      task.desktop_fallback, coalesce(json_array_length(task.approvals_json), 0) AS pending_approval_count,
+      substr(task.detail, 1, 160) AS detail, substr(task.report, 1, 320) AS report_head
+    FROM tasks AS task
+    JOIN (SELECT max(rowid) AS rowid FROM tasks WHERE owner = ? GROUP BY session_name) AS latest
+      ON latest.rowid = task.rowid
+  `).all(owner);
+  return new Map(rows.map(({ session_name, detail, report_head, desktop_fallback, ...task }) => {
+    const text = detail?.trim() || (report_head ?? "").trimStart().replace(/^AGY_SUMMARY_BEGIN[ \t]*\r?\n/, "")
+      .split(/\r?\n(?:[ \t]*\r?\n|AGY_SUMMARY_END\b)/, 1)[0].trim();
+    return [session_name, { ...task, desktop_fallback: Boolean(desktop_fallback), detail: [...text].slice(0, 160).join("") }];
   }));
 }
 
