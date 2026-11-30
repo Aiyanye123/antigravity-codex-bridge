@@ -7,7 +7,7 @@ import { z } from "zod";
 import core from "../core.cjs";
 import {
   assertNoDirectWriter, bindingStatus, clearExpiredReports, dismissTask, dispatchLeaseMs, latestTasksBySession, listTasks, ongoing,
-  readWithRetry, refreshTask, releaseAbandonedWriter, taskIdsForTurn, validateFollowUp, waitingForUser,
+  refreshTask, releaseAbandonedWriter, taskIdsForTurn, validateFollowUp, waitingForUser,
 } from "./task-state.mjs";
 import { excerpt, receiptInstruction, recentReplies, reportFields } from "./receipt.mjs";
 import { addWorktree, inspectWorktree, planWorktree, worktreeOverview } from "./worktree.mjs";
@@ -413,7 +413,6 @@ async function waitForTaskChange(task, ms, signal) {
 
 async function waitForResult(owner, taskId, waitSeconds, interval, signal) {
   const deadline = Date.now() + waitSeconds * 1000;
-  const historyReader = { read: (method, params) => readWithRetry(reader, method, params, taskId, signal) };
   do {
     signal.throwIfAborted();
     let task = taskById(owner, taskId);
@@ -428,7 +427,7 @@ async function waitForResult(owner, taskId, waitSeconds, interval, signal) {
     }
     if (!ongoing.has(task.state)) return task;
     try {
-      await refreshTask(database, historyReader, task, activeDispatches);
+      await refreshTask(database, reader, task, activeDispatches, signal);
     } catch (error) {
       const latest = taskById(owner, taskId);
       if (latest && !ongoing.has(latest.state)) return latest;

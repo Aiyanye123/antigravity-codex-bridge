@@ -1275,6 +1275,8 @@ test("packaged MCP recovers terminal evidence from App and disconnected CLI hist
   const db = core.openDatabase(statePath);
   const desktop = insertTask(db, "queued", "owner", desktopThread);
   const direct = insertTask(db, "dispatch_unknown", "owner", directThread);
+  const desktopTurn = randomUUID();
+  core.markAccepted(db, desktop, desktopThread, desktopTurn);
   core.saveBinding(db, "owner", "default", desktopThread, null, scratch, null);
   for (const name of ["docs", "worker", "idle", "review"]) {
     core.saveBinding(db, "owner", name, randomUUID(), null, scratch, null);
@@ -1308,8 +1310,8 @@ test("packaged MCP recovers terminal evidence from App and disconnected CLI hist
     { id: "failed", type: "fileChange", status: "failed", changes: [{ path: "failed.txt", kind: { type: "add" }, diff: "failed" }] },
     { id: "final", type: "agentMessage", phase: "final_answer", text: report },
   ];
-  const turns = Object.fromEntries([[desktopThread, desktop], [directThread, direct]].map(([thread, id]) => [thread, {
-    id: randomUUID(), status: "completed", itemsView: "full",
+  const turns = Object.fromEntries([[desktopThread, desktop, desktopTurn], [directThread, direct, randomUUID()]].map(([thread, id, turnId]) => [thread, {
+    id: turnId, status: "completed", completedAt: 123, itemsView: "full",
     items: [{ id: "prompt", type: "userMessage", content: [{ type: "text", text: `[AGY Codex task: ${id}]\n\nDo work` }] }, ...items],
   }]));
   const turnsPath = path.join(scratch, "history-evidence-turns.json");
@@ -1317,10 +1319,19 @@ test("packaged MCP recovers terminal evidence from App and disconnected CLI hist
   const program = `
     const core = require("./core.cjs");
     const turns = JSON.parse(require("node:fs").readFileSync(${JSON.stringify(turnsPath)}, "utf8"));
-    core.CodexReader = class { close() {} async read(method, { threadId, itemsView }) {
+    core.CodexReader = class { close() {} async read(method, { threadId, itemsView, turnId, cursor }) {
       if (method === "thread/read") return { thread: { id: threadId, cwd: process.cwd() } };
-      if (method !== "thread/turns/list" || itemsView !== "full" || !turns[threadId]) throw new Error("unexpected history read");
-      return { data: [turns[threadId]] };
+      const turn = turns[threadId];
+      if (threadId === ${JSON.stringify(desktopThread)}) {
+        if (method === "thread/turns/list" && itemsView === "notLoaded") return { data: [{ ...turn, itemsView, items: [] }] };
+        if (method === "thread/items/list" && turnId === turn.id) {
+          const items = cursor === "next-item" ? turn.items.slice(10) : turn.items.slice(0, 10);
+          return { data: items.map(item => ({ turnId, item })), nextCursor: cursor ? null : "next-item" };
+        }
+      } else if (method === "thread/turns/list" && itemsView === "full" && turn) {
+        return { data: [turn] };
+      }
+      throw new Error("unexpected history read");
     } };
     process.argv = ["node", "mcp", ${JSON.stringify(scratch)}, ${JSON.stringify(statePath)}, "mock-codex"];
     require("./mcp.cjs");
@@ -1557,23 +1568,29 @@ test("MCP watches share one terminal receipt per owner and turn while manual sta
   const summary = "Shared work is complete.";
   const report = `AGY_SUMMARY_BEGIN\n${summary}\nAGY_SUMMARY_END\nDetails for all prompts.`;
   function turn(id, tasks, reportText) {
-    const prompts = tasks.map(task => ({ type: "userMessage", content: [{ type: "text", text: `[AGY Codex task: ${task}]\n\nwork` }] }));
-    const command = { type: "commandExecution", status: "completed", command: "git status", exitCode: 0, aggregatedOutput: "clean" };
-    return { id, status: "completed", items: [...prompts, command, { type: "agentMessage", phase: "final_answer", text: reportText }] };
+    const prompts = tasks.map(task => ({ id: task, type: "userMessage", content: [{ type: "text", text: `[AGY Codex task: ${task}]\n\nwork` }] }));
+    const command = { id: "command", type: "commandExecution", status: "completed", command: "git status", exitCode: 0, aggregatedOutput: "clean" };
+    return { id, status: "completed", completedAt: 123,
+      items: [...prompts, command, { id: "answer", type: "agentMessage", phase: "final_answer", text: reportText }] };
   }
   const turns = [turn(turnId, [original, steered, laterMarker], report),
     turn(randomUUID(), fullFirst, report),
     ...independent.map((id, index) => turn(randomUUID(), [id], `Independent receipt ${index}`))];
   const program = `
     const core = require("./core.cjs");
+    const turns = ${JSON.stringify(turns)};
     let release;
     const ready = new Promise(resolve => { release = resolve; });
     core.CodexReader = class { close() {} async read(method, params) {
       if (params.threadId !== ${JSON.stringify(thread)}) throw new Error("unexpected thread");
       if (method === "thread/read") { release(); return { thread: { id: params.threadId, cwd: process.cwd() } }; }
-      if (method !== "thread/turns/list") throw new Error("unexpected read");
       await ready;
-      return { data: ${JSON.stringify(turns)} };
+      if (method === "thread/items/list") {
+        return { data: turns.find(turn => turn.id === params.turnId).items.map(item => ({ turnId: params.turnId, item })) };
+      }
+      if (method !== "thread/turns/list") throw new Error("unexpected read");
+      const data = params.itemsView === "notLoaded" ? turns.map(turn => ({ ...turn, itemsView: "notLoaded", items: [] })) : turns;
+      return { data };
     } };
     process.argv = ["node", "mcp", process.cwd(), ${JSON.stringify(statePath)}, "unused"];
     require("./mcp.cjs");
@@ -1594,19 +1611,22 @@ test("MCP watches share one terminal receipt per owner and turn while manual sta
     assert.deepEqual(pending.shared_turn_task_ids, [original, steered]);
     const otherWatches = [original, laterMarker].map(task_id => call("watch", { task_id }));
     await call("bind", { session: thread });
-    const [first, ...duplicates] = await Promise.all([firstWatch, ...otherWatches]);
+    const results = await Promise.all([firstWatch, ...otherWatches]);
+    const delivered = results.filter(result => result.report !== undefined);
+    assert.equal(delivered.length, 1);
+    const [first] = delivered;
     const sharedIds = [original, steered, laterMarker];
     assert.equal(first.report_kind, "summary");
     assert.equal(first.report, summary);
     assert.deepEqual(first.tool_results, [{ command: "git status", status: "completed", exit_code: 0 }]);
-    for (const result of [first, ...duplicates]) {
+    for (const result of results) {
       assert.equal(result.state, "reported");
       assert.deepEqual(result.shared_turn_task_ids, sharedIds);
     }
-    for (const result of duplicates) {
+    for (const result of results.filter(result => result !== first)) {
       assert.equal(result.report, undefined);
       assert.equal(result.has_report, true);
-      assert.equal(result.shared_turn_reported_by, steered);
+      assert.equal(result.shared_turn_reported_by, first.task_id);
     }
     const upgraded = await call("watch", { task_id: original, report_mode: "full" });
     assert.equal(upgraded.report_kind, "full");

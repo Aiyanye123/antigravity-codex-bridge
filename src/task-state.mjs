@@ -9,6 +9,7 @@ const { defaultSession, getBinding, markAccepted, recordResult, taskMarker, tran
 export const dispatchLeaseMs = 30_000;
 export const waitingForUser = new Set(["waiting_approval", "waiting_user_input"]);
 export const ongoing = new Set(["dispatching", "dispatch_unknown", "awaiting_send", "queued", "running", "finishing", ...waitingForUser]);
+const historyFallbacks = new WeakMap();
 
 export function releaseAbandonedWriter(database, task) {
   if (!task.writer_pid) return false;
@@ -119,17 +120,18 @@ export async function readWithRetry(reader, method, params, taskId, signal) {
     catch (error) {
       signal.throwIfAborted();
       if (attempt === 2 || [-32600, -32601, -32602].includes(error.code)) {
-        throw new Error(`任务 ${taskId} 的 ${method} 读取失败（${attempt + 1} 次）：${error.message.slice(-1200)}`);
+        throw new Error(`任务 ${taskId} 的 ${method} 读取失败（${attempt + 1} 次）：${error.message.slice(-1200)}`, { cause: error });
       }
       await delay(250 * (2 ** attempt), undefined, { signal });
     }
   }
 }
 
-async function* historyPages(reader, method, params) {
+async function* historyPages(read, method, params) {
   let cursor;
   for (let page = 0; page < 5; page++) {
-    const result = await reader.read(method, { ...params, ...(cursor && { cursor }) });
+    const result = await read(method, { ...params, ...(cursor && { cursor }) });
+    if (!result) return;
     yield result.data;
     if (!result.nextCursor || result.nextCursor === cursor) return;
     cursor = result.nextCursor;
@@ -159,9 +161,96 @@ function markedTaskIds(turn) {
   return ids;
 }
 
-async function observeResult(database, reader, task) {
+async function findTurn(read, task, itemsView) {
+  const pages = historyPages(read, "thread/turns/list", {
+    threadId: task.thread_id, limit: 20, sortDirection: "desc", itemsView,
+  });
+  for await (const turns of pages) {
+    const turn = turns.find(item => task.turn_id ? item?.id === task.turn_id : markedTaskIds(item).has(task.id));
+    if (turn) return turn;
+  }
+}
+
+function hasCompletedAt(turn) {
+  return Number.isSafeInteger(turn.completedAt) && turn.completedAt > 0;
+}
+
+async function readTurnItems(read, threadId, turnId) {
+  const items = new Map();
+  const cursors = new Set();
+  let cursor;
+  for (let page = 0; page < 5; page++) {
+    const result = await read("thread/items/list", {
+      threadId, turnId, limit: 100, sortDirection: "asc", ...(cursor && { cursor }),
+    });
+    if (!Array.isArray(result?.data) || !result.data.length) return null;
+    for (const entry of result.data) {
+      const item = entry?.item;
+      if (entry?.turnId !== turnId || entry.outputDeferred || typeof item?.id !== "string" ||
+          !item.id || items.has(item.id) || typeof item.type !== "string") return null;
+      if (item.type === "userMessage" && !Array.isArray(item.content)) return null;
+      items.set(item.id, item);
+    }
+    cursor = result.nextCursor;
+    if (cursor == null) return [...items.values()];
+    if (typeof cursor !== "string" || !cursor || cursors.has(cursor)) return null;
+    cursors.add(cursor);
+  }
+  return null;
+}
+
+async function probeKnownTurn(reader, read, task) {
+  const threadId = task.thread_id;
+  let fallback = historyFallbacks.get(reader);
+  if (!fallback) {
+    fallback = { unsupported: false, threads: new Set() };
+    historyFallbacks.set(reader, fallback);
+  }
+  if (fallback.unsupported || fallback.threads.has(threadId)) return null;
+
+  const readLight = async (method, params) => {
+    try {
+      const result = await read(method, params);
+      return Array.isArray(result?.data) ? result : null;
+    } catch (error) {
+      const { code, message } = error.cause ?? error;
+      const unsupported = /unknown (?:variant|field|method)|invalid (?:enum|value)|unsupported|not supported|does not support|not implemented/i;
+      const invalidRequest = code === -32600 || code === -32602;
+      const feature = method === "thread/turns/list" ? /notLoaded|itemsView/i : /thread\/items\/list|turnId/i;
+      if (params.cursor && invalidRequest && /\bcursor\b/i.test(message)) return null;
+      if (typeof code === "number" && /\b(?:storage|store|backend|rollout)\b/i.test(message) && unsupported.test(message)) {
+        fallback.threads.add(threadId);
+        return null;
+      }
+      if (code === -32601 || (invalidRequest && feature.test(message) && unsupported.test(message))) {
+        fallback.unsupported = true;
+        return null;
+      }
+      if (params.cursor && invalidRequest) return null;
+      throw error;
+    }
+  };
+
+  const turn = await findTurn(readLight, task, "notLoaded");
+  if (!turn) return null;
+  if (turn.itemsView !== "notLoaded" || !Array.isArray(turn.items) || turn.items.length) {
+    fallback.threads.add(threadId);
+    return null;
+  }
+  if (turn.status === "inProgress" || (turn.status === "interrupted" && !hasCompletedAt(turn))) return;
+  if (!hasCompletedAt(turn) || !["completed", "failed", "interrupted"].includes(turn.status)) return null;
+
+  const items = await readTurnItems(readLight, threadId, turn.id);
+  if (!items) return null;
+  const recovered = { ...turn, items };
+  // Let full history distinguish a genuinely missing final reply from an incomplete item list.
+  if (!markedTaskIds(recovered).has(task.id) || (turn.status === "completed" && !finalMessage(recovered))) return null;
+  return recovered;
+}
+
+async function observeResult(database, reader, read, task) {
   if (!task.thread_id) {
-    const pages = historyPages(reader, "thread/list", {
+    const pages = historyPages(read, "thread/list", {
       cwd: task.workspace, limit: 12, modelProviders: [], sourceKinds: ["cli", "vscode", "appServer", "unknown"],
     });
     const marker = `[AGY Codex task: ${task.id}]`;
@@ -178,14 +267,9 @@ async function observeResult(database, reader, task) {
     if (!matches.size) return;
     task = { ...task, thread_id: matches.values().next().value };
   }
-  const pages = historyPages(reader, "thread/turns/list", {
-    threadId: task.thread_id, limit: 20, sortDirection: "desc", itemsView: "full",
-  });
-  let turn;
-  for await (const turns of pages) {
-    turn = turns.find(item => task.turn_id ? item.id === task.turn_id : markedTaskIds(item).has(task.id));
-    if (turn) break;
-  }
+  // null opts into legacy history, undefined means the known turn is still active.
+  let turn = task.turn_id ? await probeKnownTurn(reader, read, task) : null;
+  if (turn === null) turn = await findTurn(read, task, "full");
   if (!turn) return;
 
   transaction(database, () => {
@@ -204,7 +288,7 @@ async function observeResult(database, reader, task) {
     if (turn.status === "failed") {
       state = "failed";
       detail = turn.error?.message ?? "Codex 回合失败。";
-    } else if (turn.status === "interrupted" && Number.isSafeInteger(turn.completedAt) && turn.completedAt > 0) {
+    } else if (turn.status === "interrupted" && hasCompletedAt(turn)) {
       state = "interrupted";
       detail = "Codex 回合已中止。";
     } else if (turn.status === "completed") {
@@ -233,17 +317,19 @@ async function observeResult(database, reader, task) {
   });
 }
 
-export async function refreshTask(database, reader, task, activeDispatches) {
+export async function refreshTask(database, reader, task, activeDispatches, signal) {
   if (task.writer_pid) return;
+  const read = signal ? (method, params) => readWithRetry(reader, method, params, task.id, signal)
+    : (method, params) => reader.read(method, params);
   if (task.state !== "dispatching") {
-    await observeResult(database, reader, task);
+    await observeResult(database, reader, read, task);
     return;
   }
   if (activeDispatches.has(task.id) || task.dispatch_deadline > Date.now()) return;
 
   let detail = "投递未确认：可见历史中未匹配原任务。可稍后查询同一任务。";
   try {
-    const ambiguity = await observeResult(database, reader, task);
+    const ambiguity = await observeResult(database, reader, read, task);
     if (ambiguity) detail = ambiguity;
   } catch (error) {
     detail = `投递未确认：无法核查原任务历史（${error.message}）。可稍后查询同一任务。`;
