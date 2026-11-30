@@ -452,7 +452,7 @@ test("packaged MCP lists workspace Codex models and indexed threads with bounded
         }
         assert.equal(method, "thread/list");
         const expected = { cwd: workspace, archived: false, sortKey: "updated_at", sortDirection: "desc",
-          sourceKinds: ["cli", "vscode", "appServer", "unknown"], modelProviders: [], useStateDbOnly: true, currentAccountOnly: true };
+          sourceKinds: ["cli", "vscode", "appServer", "unknown"], modelProviders: [], useStateDbOnly: true };
         if (params.cursor === "no-index") {
           assert.deepEqual(params, { ...expected, limit: 10, cursor: "no-index" });
           throw new Error("state DB unavailable for filtered thread listing");

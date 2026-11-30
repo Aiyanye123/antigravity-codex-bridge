@@ -146,7 +146,7 @@ Gemini delegates source edits, code review, builds, tests, work in other folders
 The bridge provides 14 MCP tools. `bind`, `unbind`, `submit`, `status`, `list_tasks`, `recent_replies`, `dismiss`, `resume_draft`, `steer`, `interrupt`, `approve`, and `watch` manage sessions and tasks. Two read-only tools work from the current workspace without a binding.
 
 - `list_codex_models` shows the effective model settings and the configured provider's catalog, including available reasoning efforts and reference service tiers. It leaves those settings unchanged.
-- `list_codex_threads` shows recent unarchived sessions recorded in the local Codex index for this exact workspace. It returns titles and links you can use with `bind`. The list follows Codex's account visibility rules and can lag behind recent activity. If the index is unavailable, the tool reports the error.
+- `list_codex_threads` shows recent unarchived sessions recorded in the local Codex index for this exact workspace. It can include sessions saved under other accounts and returns titles and links you can use with `bind`. The index can lag behind recent activity. If it is unavailable, the tool reports the error.
 
 To add these tools to an existing installation, rerun the installer for the same scope and restart Antigravity.
 

@@ -91,7 +91,7 @@ export async function listCodexThreads(reader, workspace, { cursor, limit }) {
   const { data, nextCursor } = await readDiscovery(reader, "thread/list", {
     cwd: workspace, archived: false, sortKey: "updated_at", sortDirection: "desc", cursor, limit,
     sourceKinds: ["cli", "vscode", "appServer", "unknown"], modelProviders: [],
-    useStateDbOnly: true, currentAccountOnly: true,
+    useStateDbOnly: true,
   }, "从 Codex 状态索引读取会话");
   const threads = data.filter(thread => thread.cwd === workspace || core.sameWorkspace(thread.cwd, workspace));
   return {

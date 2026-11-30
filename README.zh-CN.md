@@ -146,7 +146,7 @@ App 和 CLI 模式任务的 `watch` 终态摘要，以及 `status` 的 `summary`
 桥接提供 14 个 MCP 工具。`bind`、`unbind`、`submit`、`status`、`list_tasks`、`recent_replies`、`dismiss`、`resume_draft`、`steer`、`interrupt`、`approve` 和 `watch` 用于会话和任务操作。另有两个只读工具，可以在当前工作区直接使用，无需先绑定会话。
 
 - `list_codex_models` 显示当前生效的模型设置和对应提供商的模型目录，包括可用推理强度与供参考的服务档位。查询不会更改设置。
-- `list_codex_threads` 从 Codex 本地索引查找工作目录与当前工作区完全匹配的近期未归档会话，返回标题和可用于 `bind` 的链接。结果遵循 Codex 的账号可见性规则，可能滞后于最新活动。索引不可用时会报告错误。
+- `list_codex_threads` 从 Codex 本地索引查找工作目录与当前工作区完全匹配的近期未归档会话，返回标题和可用于 `bind` 的链接。列表也可能包含使用其他账号时保存在本机的会话。索引可能滞后于最新活动，不可用时工具会报错。
 
 已有安装可在原范围重跑安装器，再重启 Antigravity 加载这两个工具。
 

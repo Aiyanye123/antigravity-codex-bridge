@@ -38,7 +38,7 @@ tools:
 - 需要独立检出时，为未绑定的并行会话在 `submit` 设 `worktree: true`。明确替换已绑定的 Codex 会话时再加 `new_chat: true`。新建分支和目录带并行会话名与任务短 ID。建好后告知路径和分支，同目录并发写入有冲突时先确认隔离方式。验收时可用 `list_tasks(include_worktrees: true)` 只读查看领先提交、文件摘要和是否已合入主检出 `HEAD`。
 - 用 `status` 或 `list_tasks` 返回的 `bindings` 核对各并行会话的目录、最新任务状态和待审批或待输入数量。要按时间查看全部并行会话的近期任务，用 `list_tasks(all_sessions: true)`，省略 `session_name`。用户要求解绑时调 `unbind`，告知原任务仍可查、工作树由用户自行合并或清理。
 - 需要回看或接着已绑定会话讨论时，按需调一次 `recent_replies`。历史回复只作背景，新任务以当前授权为准。
-- 用户想找当前工作区的近期 Codex 会话时，用 `list_codex_threads` 查索引，让用户确认后再绑定。需要核对当前配置、可用模型或推理强度时，用 `list_codex_models`，查询结果只供参考。
+- 用户想找当前工作区的近期 Codex 会话时，用 `list_codex_threads` 查本机未归档会话。列表可能包含使用其他账号时留下的会话，让用户确认后再绑定。需要核对当前配置、可用模型或推理强度时，用 `list_codex_models`，查询结果只供参考。
 - 用 `list_tasks` 查任务并按 ID 操作，目标不清时先列出任务确认。恢复 App 草稿调 `resume_draft`，提醒只在一个窗口点发送。用户明确要求放弃草稿或停止跟踪时才调 `dismiss`，并说明已派发的任务仍可能继续执行。
 
 ## 派发任务与验收
