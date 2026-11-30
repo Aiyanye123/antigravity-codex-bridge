@@ -344,7 +344,7 @@ test("packaged MCP summarizes latest tasks across named sessions and releases ab
   assert.ifError(exited.error);
   assert.equal(exited.status, 0);
   const db = core.openDatabase(statePath);
-  const sessions = Object.fromEntries(["default", "docs", "worker", "idle"].map(name => [name, randomUUID()]));
+  const sessions = Object.fromEntries(["default", "docs", "worker", "idle", "review"].map(name => [name, randomUUID()]));
   for (const [name, thread] of Object.entries(sessions)) {
     core.saveBinding(db, "owner", name, thread, null, scratch, null, "cli");
   }
@@ -367,11 +367,14 @@ test("packaged MCP summarizes latest tasks across named sessions and releases ab
   const abandoned = add("worker", "waiting_user_input", { approvals, writer: exited.pid });
   add("default", "failed", { owner: "other-owner" });
 
+  const readsPath = path.join(scratch, "session-overview-reads.txt");
+  writeFileSync(readsPath, "");
   const program = `
     const core = require("./core.cjs");
     const workspace = ${JSON.stringify(scratch)};
     core.CodexReader = class { close() {} async read(method, { threadId }) {
-      if (method !== "thread/read" || threadId !== ${JSON.stringify(sessions.idle)}) throw new Error("unexpected history read");
+      require("node:fs").appendFileSync(${JSON.stringify(readsPath)}, method + " " + threadId + "\\n");
+      if (method !== "thread/read") throw new Error("unexpected history read");
       return { thread: { id: threadId, cwd: workspace } };
     } };
     process.argv = ["node", "mcp", workspace, ${JSON.stringify(statePath)}, "mock-codex"];
@@ -386,7 +389,24 @@ test("packaged MCP summarizes latest tasks across named sessions and releases ab
     return result.structuredContent;
   };
   try {
+    const specific = await call("status", { task_id: docs, session_name: "docs" });
+    assert.equal(specific.bindings, undefined);
+    assert.equal(specific.bound_workspace, undefined);
+    assert.equal(specific.bound_thread_id, sessions.docs);
+    assert.equal(specific.workspace, scratch);
+    assert.equal(specific.can_follow_up, true);
+    assert.equal(readFileSync(readsPath, "utf8"), "");
+
+    const detailed = await call("status", { task_id: docs, session_name: "docs", include_bindings: true });
+    assert.equal(detailed.bindings.length, 5);
+    assert.equal(detailed.bound_workspace, scratch);
+    assert.equal(readFileSync(readsPath, "utf8"), `thread/read ${sessions.docs}\n`);
+    const bySession = await call("status", { session_name: "docs" });
+    assert.deepEqual(bySession.bindings, detailed.bindings);
+    assert.equal(bySession.task_id, docs);
+
     const status = await call("status", { session_name: "idle" });
+    assert.equal(status.bindings.length, 5);
     const latest = Object.fromEntries(status.bindings.map(binding => [binding.session_name, binding.latest_task]));
     const stored = db.prepare("SELECT updated_at, writer_pid FROM tasks WHERE id = ?");
     assert.equal(status.state, "no_task");
@@ -588,7 +608,7 @@ test("MCP submit, resume, list, dismiss and watch use the original draft without
     assert.equal((await waiting).state, "cancelled");
     const next = await call("submit", { prompt: "next" });
     assert.notEqual(next.task_id, draft.task_id);
-    assert.equal((await call("status", args)).bound_workspace, null);
+    assert.equal((await call("status", { ...args, include_bindings: true })).bound_workspace, null);
     const nearLimit = await call("submit", { prompt: "x".repeat(7800), new_chat: true });
     assert.equal(nearLimit.execution_mode, "app");
     assert.equal(nearLimit.state, "awaiting_send");
@@ -927,7 +947,10 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
   const db = core.openDatabase(statePath);
   const legacy = insertTask(db, "reported");
   const legacyTools = [{ command: "git status", output: "old result" }];
-  db.prepare("UPDATE tasks SET tool_results_json = ? WHERE id = ?").run(JSON.stringify(legacyTools), legacy);
+  const legacyVersioned = insertTask(db, "reported");
+  const storeEvidence = db.prepare("UPDATE tasks SET tool_results_json = ? WHERE id = ?");
+  storeEvidence.run(JSON.stringify(legacyTools), legacy);
+  storeEvidence.run(JSON.stringify({ version: 1, tool_results: legacyTools }), legacyVersioned);
   db.close();
 
   const codex = `
@@ -940,12 +963,35 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
     const patch = { id: "patch", type: "fileChange", changes: [move, move] };
     const failed = { ...patch, id: "failed", changes: [{ path: "failed.txt", kind: { type: "add" }, diff: "failed patch" }] };
     const command = { id: "command", type: "commandExecution", command: "git status" };
+    const question = { id: "target", header: "Target", question: "Which target?", options: [{ label: "Local", description: "Use local settings" }] };
+    const request = (id, method, params) => send({ id, method, params: { threadId, turnId, ...params } });
     require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
-      const { id, method, params } = JSON.parse(line);
+      const { id, method, params, result } = JSON.parse(line);
       if (method === "initialized") return;
       if (method === "initialize") return send({ id, result: {} });
       if (method === "thread/start") return send({ id, result: { thread: { id: threadId } } });
-      if (method === "turn/start") return send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
+      if (method === "turn/start") {
+        if (params.input[0].text.includes("progress fixture")) {
+          request(10, "item/commandExecution/requestApproval", {
+            itemId: "approval-command", cwd: process.cwd(), command: "git diff", reason: "Inspect staged changes",
+            availableDecisions: ["accept", "decline"],
+          });
+        }
+        return send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
+      }
+      if (!method && result) {
+        if (id === 10 && result.decision === "accept") {
+          emit("item/started", { item: { ...patch, status: "inProgress" } });
+          request(11, "item/fileChange/requestApproval", { itemId: "patch", reason: "Rename the file" });
+        } else if (id === 11 && result.decision === "decline") {
+          request(12, "item/tool/requestUserInput", { itemId: "input", questions: [question] });
+        } else if (id === 12 && result.answers?.target?.answers[0] === "Local") {
+          emit("item/completed", { item: { ...patch, status: "declined" } });
+        } else {
+          throw new Error("unexpected approval response");
+        }
+        return emit("serverRequest/resolved", { requestId: id });
+      }
       if (method !== "turn/steer" || params.expectedTurnId !== turnId) throw new Error("unexpected RPC " + method);
       if (params.input[0].text === "emit progress") {
         emit("turn/plan/updated", { explanation: "Check files", plan: [{ step: "Inspect changes", status: "inProgress" }] });
@@ -986,7 +1032,35 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
   };
   let waiting;
   try {
-    const { task_id } = await call("submit", { prompt: "progress fixture" });
+    const initial = await call("submit", { prompt: "progress fixture" });
+    const { task_id } = initial;
+    assert.equal(initial.state, "waiting_approval");
+    assert.deepEqual(initial.approvals, [{
+      request_id: 10, type: "command", method: "item/commandExecution/requestApproval", item_id: "approval-command",
+      directory: scratch, reason: "Inspect staged changes", available_decisions: ["accept", "decline"],
+      command: "git diff", network: null, additional_permissions: null,
+    }]);
+    const patchRequest = await call("approve", { task_id, request_id: 10, decision: "accept" });
+    assert.equal(patchRequest.resolved_request_id, 10);
+    assert.equal(patchRequest.state, "waiting_approval");
+    assert.deepEqual(patchRequest.approvals, [{
+      request_id: 11, type: "file_change", method: "item/fileChange/requestApproval", item_id: "patch",
+      directory: scratch, reason: "Rename the file", available_decisions: ["accept", "decline", "cancel"],
+      grant_root: null, changes: Array.from({ length: 2 }, () => ({
+        path: "old.txt", kind: { type: "update", move_path: "new.txt" }, diff: "private diff",
+      })), changes_truncated: false,
+    }]);
+    const input = await call("approve", { task_id, request_id: 11, decision: "decline" });
+    assert.equal(input.resolved_request_id, 11);
+    assert.equal(input.state, "waiting_user_input");
+    assert.deepEqual(input.approvals, [{
+      request_id: 12, type: "user_input", method: "item/tool/requestUserInput", item_id: "input",
+      directory: scratch, reason: null, available_decisions: ["answer"],
+      questions: [{ id: "target", header: "Target", question: "Which target?", options: [{ label: "Local", description: "Use local settings" }] }],
+    }]);
+    const answered = await call("approve", { task_id, request_id: 12, decision: "answer", answers: { target: ["Local"] } });
+    assert.equal(answered.state, "running");
+    assert.deepEqual(answered.approvals, []);
     waiting = call("watch", { task_id });
     await call("steer", { task_id, prompt: "emit progress" });
     const { progress } = await call("status", { task_id, include_progress: true });
@@ -1001,7 +1075,7 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
 
     await call("steer", { task_id, prompt: "finish" });
     const receipt = await waiting;
-    const saved = await call("status", { task_id, include_progress: true, report_mode: "full" });
+    const saved = await call("status", { task_id, include_progress: true, evidence_mode: "full" });
     assert.deepEqual(saved.progress, { available: false, reason: "not_running" });
     const changed = { source: "codex_file_change", entries: [{ path: "old.txt", kind: "update", move_path: "new.txt" }], truncated: false };
     const rerouted = { entries: [{ from_model: "requested", to_model: "routed", reason: "highRiskCyberActivity" }], truncated: false };
@@ -1009,10 +1083,15 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
       assert.deepEqual(result.changed_files, changed);
       assert.deepEqual(result.model_reroutes, rerouted);
     }
+    assert.equal(receipt.command_count, 1);
+    assert.deepEqual(receipt.tool_results, [{ command: "git status", status: "completed", exit_code: 0 }]);
     assert.deepEqual(saved.tool_results, [{ command: "git status", status: "completed", exit_code: 0, output: "clean" }]);
-    const old = await call("status", { task_id: legacy, report_mode: "summary" });
-    assert.deepEqual(old.tool_results, legacyTools);
-    assert.equal(old.changed_files, undefined);
+    for (const task_id of [legacy, legacyVersioned]) {
+      const old = await call("status", { task_id, evidence_mode: "full" });
+      assert.deepEqual(old.tool_results, legacyTools);
+      assert.equal(old.command_count, undefined);
+      assert.equal(old.changed_files, undefined);
+    }
 
     const { task_id: disconnected } = await call("submit", { prompt: "disconnect fixture", new_chat: true });
     await call("steer", { task_id: disconnected, prompt: "emit progress" });
@@ -1020,8 +1099,8 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
     await call("watch", { task_id: disconnected });
     const partial = await call("status", { task_id: disconnected, report_mode: "summary" });
     assert.equal(partial.state, "dispatch_unknown");
-    for (const field of ["tool_results", "changed_files", "model_reroutes"]) {
-      assert.deepEqual(partial[field], saved[field]);
+    for (const field of ["command_count", "tool_results", "changed_files", "model_reroutes"]) {
+      assert.deepEqual(partial[field], receipt[field]);
     }
   } finally {
     await client.close();
@@ -1029,13 +1108,17 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
   }
 });
 
-test("packaged MCP recovers terminal evidence from App and disconnected CLI history", async () => {
+test("packaged MCP recovers terminal evidence from App and disconnected CLI history", async t => {
   const statePath = path.join(scratch, "history-evidence.sqlite");
   const desktopThread = randomUUID();
   const directThread = randomUUID();
   const db = core.openDatabase(statePath);
   const desktop = insertTask(db, "queued", "owner", desktopThread);
   const direct = insertTask(db, "dispatch_unknown", "owner", directThread);
+  core.saveBinding(db, "owner", "default", desktopThread, null, scratch, null);
+  for (const name of ["docs", "worker", "idle", "review"]) {
+    core.saveBinding(db, "owner", name, randomUUID(), null, scratch, null);
+  }
   const modelReroutes = { entries: [{ from_model: "requested", to_model: "routed", reason: "highRiskCyberActivity" }], truncated: true };
   const priorPatch = { path: "observed-before-disconnect.txt", kind: "add" };
   const prior = { version: 1, tool_results: [], changed_files: { source: "codex_file_change", entries: [priorPatch], truncated: false },
@@ -1044,20 +1127,38 @@ test("packaged MCP recovers terminal evidence from App and disconnected CLI hist
   db.close();
 
   const move = { path: "old.txt", kind: { type: "update", move_path: "new.txt" }, diff: "private diff" };
+  const successOutput = "success stdout ".repeat(90);
+  const wrapper = '"C:\\Program Files\\WindowsApps\\OpenAI.Codex_' + "package".repeat(78) + '\\pwsh.exe" -NoProfile -Command ';
+  const command = (id, name, exitCode, aggregatedOutput, status = "completed") => ({
+    id, type: "commandExecution", command: name, status, exitCode, aggregatedOutput,
+  });
+  const report = "AGY_SUMMARY_BEGIN\n验证结论与执行结果。\nAGY_SUMMARY_END\n" + "Detailed result and verification.\n".repeat(600);
+  const patch = { type: "fileChange", status: "completed", changes: [move, move] };
   const items = [
-    { id: "cmd", type: "commandExecution", command: "git status", status: "completed", exitCode: 0, aggregatedOutput: "clean" },
-    { id: "move", type: "fileChange", status: "completed", changes: [move, move] },
+    command("early-failure", "early failure", 3, "first error " + "失败".repeat(180)),
+    ...Array.from({ length: 12 }, (_, index) => command(
+      "explore-" + index, wrapper + "git diff -- src/" + index, 0, successOutput,
+    )),
+    command("verify", wrapper + "npm run verify", 0, "tail verification passed"),
+    command("last-failure", "final failure", null, "last error", "failed"),
+    { ...patch, id: "move" },
+    { ...patch, id: "many", changes: Array.from({ length: 8 }, (_, index) => ({
+      path: "证据".repeat(180) + index, kind: { type: "add" }, diff: "patch",
+    })) },
     { id: "failed", type: "fileChange", status: "failed", changes: [{ path: "failed.txt", kind: { type: "add" }, diff: "failed" }] },
-    { id: "final", type: "agentMessage", phase: "final_answer", text: "Done" },
+    { id: "final", type: "agentMessage", phase: "final_answer", text: report },
   ];
   const turns = Object.fromEntries([[desktopThread, desktop], [directThread, direct]].map(([thread, id]) => [thread, {
     id: randomUUID(), status: "completed", itemsView: "full",
     items: [{ id: "prompt", type: "userMessage", content: [{ type: "text", text: `[AGY Codex task: ${id}]\n\nDo work` }] }, ...items],
   }]));
+  const turnsPath = path.join(scratch, "history-evidence-turns.json");
+  writeFileSync(turnsPath, JSON.stringify(turns));
   const program = `
     const core = require("./core.cjs");
-    const turns = ${JSON.stringify(turns)};
+    const turns = JSON.parse(require("node:fs").readFileSync(${JSON.stringify(turnsPath)}, "utf8"));
     core.CodexReader = class { close() {} async read(method, { threadId, itemsView }) {
+      if (method === "thread/read") return { thread: { id: threadId, cwd: process.cwd() } };
       if (method !== "thread/turns/list" || itemsView !== "full" || !turns[threadId]) throw new Error("unexpected history read");
       return { data: [turns[threadId]] };
     } };
@@ -1066,23 +1167,50 @@ test("packaged MCP recovers terminal evidence from App and disconnected CLI hist
   `;
   const client = new Client({ name: "history-evidence-test", version: "1" });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
-  const watch = async id => {
-    const result = await client.callTool({ name: "watch", arguments: { task_id: id }, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  const call = async (name, args) => {
+    const result = await client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
     assert.ok(!result.isError, JSON.stringify(result.content));
-    return JSON.parse(result.content[0].text);
+    const bytes = Buffer.byteLength(JSON.stringify(result));
+    return { data: JSON.parse(result.content[0].text), bytes };
   };
   try {
-    const receipt = await watch(desktop);
+    const { data: receipt, bytes: watchBytes } = await call("watch", { task_id: desktop });
     assert.equal(receipt.state, "reported");
-    assert.deepEqual(receipt.tool_results, [{ command: "git status", status: "completed", exit_code: 0, output: "clean" }]);
-    assert.deepEqual(receipt.changed_files, {
-      source: "codex_file_change", entries: [{ path: "old.txt", kind: "update", move_path: "new.txt" }], truncated: false,
-    });
+    assert.equal(receipt.command_count, 15);
+    assert.equal(receipt.tool_results_truncated, true);
+    assert.equal(receipt.report_kind, "summary");
+    assert.deepEqual(receipt.tool_results.find(result => result.command === "npm run verify"),
+      { command: "npm run verify", status: "completed", exit_code: 0 });
+    assert.ok(receipt.tool_results.every(result => result.exit_code !== 0 || !Object.hasOwn(result, "output")));
+    assert.ok(receipt.tool_results.every(result => !result.command.includes("WindowsApps")));
+    assert.match(receipt.tool_results.find(result => result.exit_code === 3).output, /^first error/);
+    assert.equal(receipt.tool_results.find(result => result.status === "failed").output, "last error");
+    assert.deepEqual(receipt.changed_files.entries[0], { path: "old.txt", kind: "update", move_path: "new.txt" });
+    assert.equal(receipt.changed_files.truncated, true);
     assert.equal(receipt.model_reroutes, undefined);
-    const recovered = await watch(direct);
+
+    const { data: summary, bytes: summaryBytes } = await call("status", { task_id: desktop, report_mode: "summary" });
+    assert.deepEqual(summary, receipt);
+    assert.ok(watchBytes < 4096 && summaryBytes < 4096);
+    const { data: full, bytes: fullBytes } = await call("status", { task_id: desktop, report_mode: "full" });
+    assert.equal(full.report, report);
+    for (const field of ["command_count", "tool_results", "changed_files", "model_reroutes", "bindings"]) {
+      assert.equal(full[field], undefined);
+    }
+    const { data: evidence, bytes: evidenceBytes } = await call("status", { task_id: desktop, evidence_mode: "full" });
+    assert.equal(evidence.report, undefined);
+    assert.equal(evidence.command_count, 15);
+    assert.equal(evidence.tool_results.length, 10);
+    assert.equal(evidence.tool_results.filter(result => result.command.includes("WindowsApps")).length, 8);
+    assert.ok(evidence.tool_results.some(result => result.output.startsWith("success stdout") && result.output_truncated));
+    assert.ok(evidence.tool_results.some(result => result.output === "tail verification passed"));
+    assert.equal(evidence.changed_files.entries.length, 9);
+    t.diagnostic(`MCP result bytes: watch=${watchBytes}, summary=${summaryBytes}, full report=${fullBytes}, full evidence=${evidenceBytes}`);
+
+    const { data: recovered } = await call("watch", { task_id: direct, evidence_mode: "full" });
     assert.equal(recovered.state, "reported");
-    assert.deepEqual(recovered.tool_results, receipt.tool_results);
-    assert.deepEqual(recovered.changed_files.entries, [...receipt.changed_files.entries, priorPatch]);
+    assert.deepEqual(recovered.tool_results, evidence.tool_results);
+    assert.deepEqual(recovered.changed_files.entries, [...evidence.changed_files.entries, priorPatch]);
     assert.deepEqual(recovered.model_reroutes, modelReroutes);
   } finally { await client.close(); }
 });

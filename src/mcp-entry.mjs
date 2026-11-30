@@ -14,7 +14,7 @@ import { addWorktree, inspectWorktree, planWorktree, worktreeOverview } from "./
 import { DirectRun, threadHasActiveWriter } from "./direct-run.mjs";
 import { listCodexModels, listCodexThreads, validateModelOverrides } from "./codex-discovery.mjs";
 import { validateImagePaths } from "./image-input.mjs";
-import { decodeTurnEvidence, encodeTurnEvidence } from "./turn-evidence.mjs";
+import { encodeLiveEvidence, evidenceFields } from "./turn-evidence.mjs";
 
 const {
   bindingWorktree, CodexReader, defaultSession, getBinding, markAccepted, openDatabase, queueTask,
@@ -44,6 +44,8 @@ const completedWatchLimit = 1024;
 const codexTerminalStates = new Set(["reported", "no_report", "failed", "interrupted"]);
 const sessionNameParam = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/).optional()
   .describe("目标并行会话名。省略时使用 default。");
+const evidenceModeParam = z.enum(["compact", "full", "none"]).optional()
+  .describe("执行证据。compact 为精简证据，full 展开已保留的完整证据，none 省略证据。");
 
 function conversationOwner(context) {
   const owner = context._meta?.["antigravity.google/root_conversation_id"];
@@ -102,17 +104,12 @@ function textReply(data) {
   return { content: [{ type: "text", text: JSON.stringify(data) }] };
 }
 
-function terminalEvidenceFields(json) {
-  const stored = decodeTurnEvidence(json);
-  if (!stored) return {};
-  const { tool_results, changed_files, model_reroutes } = stored;
-  return { tool_results, ...(changed_files && { changed_files }), ...(model_reroutes?.entries.length && { model_reroutes }) };
-}
-
-function reportStatus(task, watchState, extra = {}, reportMode = "none", turnTaskIds = taskIdsForTurn(database, task)) {
+function reportStatus(task, watchState, extra = {}, {
+  reportMode = "none", evidenceMode = "none", turnTaskIds = taskIdsForTurn(database, task),
+} = {}) {
   const binding = getBinding(database, task.owner, task.session_name);
   const worktree = binding?.workspace && sameWorkspace(binding.workspace, task.workspace) ? bindingWorktree(binding) : null;
-  const render = reportMode === "none" ? reply : textReply;
+  const render = reportMode === "none" && evidenceMode === "none" ? reply : textReply;
   return render({
     task_id: task.id,
     session_name: task.session_name,
@@ -125,7 +122,7 @@ function reportStatus(task, watchState, extra = {}, reportMode = "none", turnTas
     app_fallback: Boolean(task.desktop_fallback),
     ...(task.desktop_fallback && { execution_note: appTakeover }),
     approvals: task.approvals_json ? JSON.parse(task.approvals_json) : [],
-    ...(task.tool_results_json && reportMode !== "none" && terminalEvidenceFields(task.tool_results_json)),
+    ...evidenceFields(task.tool_results_json, evidenceMode),
     ...(turnTaskIds.length > 1 && { shared_turn_task_ids: turnTaskIds }),
     ...reportFields(task.report, reportMode),
     ...(task.state === "reported" && task.report === null && {
@@ -143,10 +140,11 @@ function reportStatus(task, watchState, extra = {}, reportMode = "none", turnTas
   });
 }
 
-function completedWatch(task, signal) {
+function completedWatch(task, signal, evidenceMode) {
   signal.throwIfAborted();
+  const report = { reportMode: "summary", evidenceMode };
   if (!task.thread_id || !task.turn_id || !codexTerminalStates.has(task.state)) {
-    return reportStatus(task, undefined, {}, "summary");
+    return reportStatus(task, undefined, {}, report);
   }
 
   const turnTaskIds = taskIdsForTurn(database, task);
@@ -156,10 +154,10 @@ function completedWatch(task, signal) {
     return reportStatus(task, undefined, {
       shared_turn_reported_by: reportedBy,
       report_note: "同一 Codex 回合的结果已由其他等待通知返回，可查询任务查看完整回复。",
-    }, "none", turnTaskIds);
+    }, { turnTaskIds });
   }
 
-  const result = reportStatus(task, undefined, {}, "summary", turnTaskIds);
+  const result = reportStatus(task, undefined, {}, { ...report, turnTaskIds });
   // Keep the first result even if another task is only associated with this turn later.
   if (!reportedBy) {
     if (completedWatches.size >= completedWatchLimit) completedWatches.delete(completedWatches.keys().next().value);
@@ -268,8 +266,7 @@ function storeApprovals(taskId, approvals) {
 }
 
 function serializeDirectEvidence(run) {
-  const { changed_files, model_reroutes } = run.evidence;
-  return encodeTurnEvidence(run.toolEvidence.toolResults, changed_files, model_reroutes);
+  return encodeLiveEvidence(run.toolEvidence, run.evidence);
 }
 
 async function finishDirect(taskId, run) {
@@ -588,24 +585,29 @@ server.registerTool("status", {
     session_name: sessionNameParam,
     wait_seconds: z.number().int().min(0).max(25).optional(),
     report_mode: z.enum(["none", "summary", "full"]).optional(),
+    evidence_mode: evidenceModeParam,
+    include_bindings: z.boolean().optional().describe("附带全部并行会话的绑定总览和当前绑定目录。未指定 task_id 时默认开启。"),
     include_progress: z.boolean().optional(),
   },
 }, async ({
   task_id: taskId, session_name: sessionName = defaultSession, wait_seconds: waitSeconds = 0,
-  report_mode: reportMode = "none", include_progress: includeProgress = false,
+  report_mode: reportMode = "none", evidence_mode: evidenceMode = reportMode === "summary" ? "compact" : "none",
+  include_bindings: includeBindings = taskId === undefined, include_progress: includeProgress = false,
 }, context) => {
   const owner = conversationOwner(context);
   taskId ??= database.prepare("SELECT id FROM tasks WHERE owner = ? AND session_name = ? ORDER BY rowid DESC LIMIT 1")
     .get(owner, sessionName)?.id;
   if (!taskId) {
-    const binding = await bindingStatus(database, owner, readThread, sessionName);
+    const savedBinding = getBinding(database, owner, sessionName);
+    const binding = includeBindings ? await bindingStatus(database, owner, readThread, sessionName)
+      : { bound_thread_id: savedBinding?.thread_id ?? null };
     return reply({
       state: "no_task",
       session_name: sessionName,
       execution_mode: getBinding(database, owner, sessionName)?.execution_mode ?? defaultMode,
       thread_id: binding.bound_thread_id,
       ...binding,
-      bindings: await bindingOverview(owner),
+      ...(includeBindings && { bindings: await bindingOverview(owner) }),
       new_chat_workspace: workspace,
       detail: "目标并行会话还没有任务。",
       ...(includeProgress && { progress: { available: false, reason: "no_task" } }),
@@ -613,10 +615,14 @@ server.registerTool("status", {
   }
   taskInSession(owner, taskId, sessionName);
   await waitForResult(owner, taskId, waitSeconds, 2000, context.signal);
-  const binding = await bindingStatus(database, owner, readThread, sessionName);
-  const bindings = await bindingOverview(owner);
+  const overview = includeBindings ? {
+    ...await bindingStatus(database, owner, readThread, sessionName),
+    bindings: await bindingOverview(owner),
+  } : {};
   const task = taskById(owner, taskId);
-  return reportStatus(task, null, { ...binding, bindings, ...(includeProgress && { progress: directProgress(task) }) }, reportMode);
+  return reportStatus(task, null, {
+    ...overview, ...(includeProgress && { progress: directProgress(task) }),
+  }, { reportMode, evidenceMode });
 });
 
 server.registerTool("list_tasks", {
@@ -761,21 +767,21 @@ server.registerTool("approve", {
 });
 
 server.registerTool("watch", {
-  description: "后台等待任务到达审批、用户输入或终态。回应待处理请求后再次调用。",
-  inputSchema: { task_id: z.string().uuid() },
-}, async ({ task_id: taskId }, context) => {
+  description: "后台等待任务到达审批、用户输入或终态。回应后仍在执行时再调用。终态摘要默认附精简证据。",
+  inputSchema: { task_id: z.string().uuid(), evidence_mode: evidenceModeParam },
+}, async ({ task_id: taskId, evidence_mode: evidenceMode = "compact" }, context) => {
   const owner = conversationOwner(context);
   const task = taskById(owner, taskId);
   if (!task) throw new Error("当前 Antigravity 对话没有这条桥接任务。");
-  if (!ongoing.has(task.state)) return completedWatch(task, context.signal);
+  if (!ongoing.has(task.state)) return completedWatch(task, context.signal, evidenceMode);
   if (watching.has(taskId)) return reportStatus(task, "already_watching");
   watching.add(taskId);
   try {
     const result = await waitForResult(owner, taskId, 3600, 5000, context.signal);
     if (waitingForUser.has(result.state)) return reportStatus(result, "action_required");
     if (result.execution_mode === "cli" && result.state === "dispatch_unknown") return reportStatus(result, "unconfirmed");
-    if (ongoing.has(result.state)) return reportStatus(result, "timed_out", {}, "summary");
-    return completedWatch(result, context.signal);
+    if (ongoing.has(result.state)) return reportStatus(result, "timed_out", {}, { reportMode: "summary", evidenceMode });
+    return completedWatch(result, context.signal, evidenceMode);
   } finally {
     watching.delete(taskId);
   }

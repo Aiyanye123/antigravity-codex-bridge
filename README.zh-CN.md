@@ -104,7 +104,7 @@ Gemini 确认绑定和工作目录后，你就可以在 Antigravity 提任务。
 
 要切到 CLI 模式，可以让 Antigravity 在 `submit` 传入 `execution_mode: "cli"`，立即向新 Codex 会话或已绑定的 Codex 会话派发任务。同一绑定后续沿用 CLI 模式。要切回 App 模式，传 `execution_mode: "app"`。
 
-CLI 模式默认沿用本机 Codex 设置，可以按任务指定 `sandbox` 或 `approval_policy`。Windows 上显式指定只读或工作区可写时，该执行进程使用 MXC。保持 Antigravity 对话打开，以便收到审批请求和结果摘要。你可以要求 Gemini 中途调整或中断进行中的 CLI 回合。Codex 请求审批或输入时，Gemini 会展示具体请求，取得你的决定后用 `approve` 回传，再继续等待。
+CLI 模式默认沿用本机 Codex 设置，可以按任务指定 `sandbox` 或 `approval_policy`。Windows 上显式指定只读或工作区可写时，该执行进程使用 MXC。保持 Antigravity 对话打开，以便收到审批请求和结果摘要。你可以要求 Gemini 中途调整或中断进行中的 CLI 回合。Codex 请求审批或输入时，Gemini 会展示具体请求，取得你的决定后用 `approve` 回传。`submit` 或 `approve` 已返回可处理的请求时，Gemini 会直接展示并等待你的决定。没有新的待处理请求且任务仍在进行时，才调用 `watch`。
 
 CLI 模式可以指定模型（`model`）和推理强度（`effort`）。新 Codex 会话按任务目录的模型目录核对，已有会话按恢复后返回的实际提供商核对。设置从回合开始生效，并成为该会话的默认值。已有会话需用 `persist_thread_settings: true` 明确确认。想保留当前 Codex 会话的默认值，可以另开一个并行会话。
 
@@ -112,11 +112,13 @@ CLI 回合结束后，桥接会释放对 Codex 会话的占用。该会话正被
 
 正在运行的 CLI 模式任务可用 `status` 加 `include_progress: true` 按需查看简短计划、当前操作、补丁记录、用量和模型改派。`can_steer` 与 `can_interrupt` 表示当前桥接能否发出中途调整或中断请求。连接不可用时会说明原因。普通进度更新期间，`watch` 继续等待。
 
-App 和 CLI 模式任务的 `watch` 终态摘要，以及 `status` 的 `summary` 或 `full` 报告，均可显示命令结果摘要（`tool_results`）和成功的原生补丁文件清单（`changed_files`）。文件清单标明移动目标及是否截断。需要核对 shell 写入或工作树最终净改动时，另查 Git 差异。实时进度与模型改派来自 CLI 模式，历史恢复会保留断线前已记录的改派。证据随任务回复保留 30 天。
+App 和 CLI 模式任务的 `watch` 终态回执与 `status(report_mode: "summary")` 默认使用 `evidence_mode: "compact"`。精简证据包含已观察到的命令总数（有记录时）、短命令结果、失败命令输出摘录，以及有界的成功原生补丁文件清单（`changed_files`），并标明移动目标和截断情况。用 `evidence_mode: "full"` 可展开桥接已保留的证据，包括成功命令输出。`status` 取全文或仅查状态时默认使用 `evidence_mode: "none"`。单独取证时可用 `status` 传 `report_mode: "none", evidence_mode: "full"`。需要核对 shell 写入或工作树最终净改动时，另查 Git 差异。实时进度与模型改派来自 CLI 模式，历史恢复会保留断线前已记录的改派。证据随任务回复保留 30 天。
 
 ### 并行安排任务
 
 日常工作沿用默认会话 `default`。要并行时，让 Antigravity 把任务分别派往 `docs`、`feature-a` 等并行会话。恢复草稿或跟进任务时沿用原名称。`bindings` 总览会显示各绑定的 Codex 会话、工作目录、最新任务状态和待审批或待输入数量。要按时间查看全部并行会话的近期任务，让 Antigravity 调用 `list_tasks` 并传入 `all_sessions: true`，省略 `session_name`。
+
+`status` 省略 `task_id` 时默认附带绑定总览和当前绑定目录。指定任务 ID 时，可传 `include_bindings: true` 获取这两项信息。
 
 需要隔离改动时，可以要求「用工作树新开一个并行会话」。Git 需在 PATH 中，当前检出需已有提交。以 `feature-a` 为例，桥接从当前检出的 HEAD 创建分支 `agy/feature-a-3f8a1b2c`，在主检出的同级目录创建 `MyProject-agy-feature-a-3f8a1b2c`。短 ID 取任务 UUID 去掉短横线后的前 8 位。未提交的改动留在原检出。也可以绑定已有工作树中的 Codex 会话。解绑或放弃任务后，工作树与分支保留，由你自行合并或清理。
 
