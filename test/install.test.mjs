@@ -19,8 +19,9 @@ let scratch, bridge, invocation, bin, env, sourceAgent, codex, queueProbe, serve
 const json = file => JSON.parse(readFileSync(file, "utf8"));
 const writeJson = (file, value) => writeFileSync(file, JSON.stringify(value));
 const sha512 = value => createHash("sha512").update(value, "utf8").digest("hex");
-const tools = ["bind", "unbind", "submit", "steer", "interrupt", "approve", "resume_draft", "dismiss",
-  "list_tasks", "recent_replies", "list_codex_models", "list_codex_threads", "status", "watch"];
+const eagerTools = ["bind", "unbind", "submit", "status", "list_tasks", "steer", "interrupt", "approve", "watch"];
+const lazyTools = ["dismiss", "resume_draft", "recent_replies", "list_codex_models", "list_codex_threads"];
+const tools = [...eagerTools, ...lazyTools].sort();
 const validQueue = 'console.log("--thread <id> --message <text>");';
 const validServer = 'console.log("--listen <url>");';
 
@@ -100,9 +101,11 @@ test("isolated global install uses five arguments and keeps unchanged files and 
   assert.deepEqual(server.args, [warning, path.join(bridge, "mcp.cjs"), ".", path.join(state, "bridge.sqlite"), codex]);
   assert.equal(server.command, process.execPath);
   assert.equal(server.timeoutSeconds, 3700);
-  assert.equal(server.tools.watch.background, "always");
-  assert.deepEqual(Object.keys(server.tools).sort(), [...tools].sort());
-  assert.ok(Object.values(server.tools).every(tool => tool.eager === true));
+  assert.deepEqual(Object.keys(server.tools).sort(), tools);
+  for (const tool of eagerTools) {
+    assert.deepEqual(server.tools[tool], tool === "watch" ? { eager: true, background: "always" } : { eager: true });
+  }
+  for (const tool of lazyTools) assert.deepEqual(server.tools[tool], {});
   const receiptDir = path.join(state, "managed-agents");
   const receipts = readdirSync(receiptDir);
   assert.equal(receipts.length, 1);
@@ -167,7 +170,7 @@ test("legacy configuration and SHA-512 fingerprint support App and CLI mode swit
   await client.connect(new StdioClientTransport({ command: cliEntry.command,
     args: cliEntry.args.map((arg, index) => index === 3 ? ":memory:" : arg), cwd: dir }));
   try {
-    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), [...tools].sort());
+    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), tools);
     const status = await client.callTool({ name: "status", arguments: {}, _meta: { "antigravity.google/root_conversation_id": "test" } });
     assert.equal(status.structuredContent.execution_mode, "cli");
   } finally { await client.close(); }

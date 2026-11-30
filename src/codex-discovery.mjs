@@ -47,9 +47,9 @@ export async function validateModelOverrides(reader, workspace, { model, effort,
   throw new Error(name ? `Codex 模型目录中找不到 ${name}。` : "Codex 模型目录未提供默认模型，无法核对推理强度。");
 }
 
-export async function listCodexModels(reader, workspace, options) {
+export async function listCodexModels(reader, workspace, { cursor, limit, detail = "compact" }) {
   const configured = await readModelConfiguration(reader, workspace);
-  const { models, nextCursor } = await readModelPage(reader, configured.model_provider, options);
+  const { models, nextCursor } = await readModelPage(reader, configured.model_provider, { cursor, limit });
   return {
     workspace,
     configured,
@@ -60,11 +60,11 @@ export async function listCodexModels(reader, workspace, options) {
       is_default: model.isDefault,
       input_modalities: model.inputModalities,
       default_reasoning_effort: model.defaultReasoningEffort,
-      supported_reasoning_efforts: model.supportedReasoningEfforts.map(({ reasoningEffort, description }) => ({
-        reasoning_effort: reasoningEffort, description,
-      })),
+      supported_reasoning_efforts: model.supportedReasoningEfforts.map(({ reasoningEffort, description }) =>
+        detail === "full" ? { reasoning_effort: reasoningEffort, description } : reasoningEffort),
       default_service_tier: model.defaultServiceTier ?? null,
-      service_tiers: (model.serviceTiers ?? []).map(({ id, name, description }) => ({ id, name, description })),
+      service_tiers: (model.serviceTiers ?? []).map(({ id, name, description }) =>
+        detail === "full" ? { id, name, description } : name),
     })),
     next_cursor: nextCursor,
   };

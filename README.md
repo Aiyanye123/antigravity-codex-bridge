@@ -100,6 +100,8 @@ Bind this Codex chat codex://threads/00000000-0000-4000-8000-000000000001
 
 After Gemini confirms the binding and working folder, give Antigravity a task. In App mode, tasks enter the App queue for that chat and use its working folder and model settings. If a task stays queued, open the target chat in Codex App.
 
+When you explicitly give Gemini a chat link or UUID and ask it to dispatch a task, it can send both in one `submit` call with `bind_session`. The named slot must be unbound or already point to that chat, with any pending draft resolved first. An existing binding to the same chat keeps its saved mode by default. This option cannot be combined with `new_chat: true`, `worktree: true`, or `follow_up_task_id`. If dispatch fails after the binding is made, the binding remains. If delivery is unconfirmed, check the original task before sending again.
+
 ### Codex CLI mode and approvals
 
 To switch to CLI mode, ask Antigravity to use `execution_mode: "cli"` in `submit`. This starts the task immediately in a new or existing chat. Later tasks on the same binding keep using CLI mode. To switch back, use `execution_mode: "app"`.
@@ -113,6 +115,8 @@ The bridge releases the chat when a CLI turn finishes. If another process is usi
 For a running task in CLI mode, `status` with `include_progress: true` shows the latest short plan, active operations, patch evidence, token usage, and any reported model reroutes. Use `can_steer` and `can_interrupt` to see whether the current bridge can send those requests. When the connection is unavailable, the tool gives a reason. `watch` keeps waiting through ordinary progress updates.
 
 In App and CLI modes, the final `watch` result and `status(report_mode: "summary")` default to `evidence_mode: "compact"`. Compact evidence shows the observed command count when available, short command results, excerpts of failed commands' output, and a bounded list of successful native patches (`changed_files`) with move destinations and truncation flags. Successful command output is available in `evidence_mode: "full"`, which expands the evidence the bridge retained. `status` defaults to `evidence_mode: "none"` when fetching the full reply or querying state alone. To fetch evidence on its own, use `status` with `report_mode: "none", evidence_mode: "full"`. Check the final Git diff separately when you need to account for shell writes or verify the net changes. Live progress and reported model reroutes are available in CLI mode. History recovery preserves any reroutes recorded before a disconnect. Evidence and task replies follow the same 30-day retention period.
+
+When you already know you need the full reply, use `watch(report_mode: "full")`. It omits evidence by default and accepts an explicit `evidence_mode`. If tasks share a Codex turn, the bridge can deliver one full reply after a summary. After the full reply, subsequent waits on that shared turn omit the duplicate report. `status` can still reread it on demand.
 
 ### Run tasks in parallel
 
@@ -147,10 +151,10 @@ Gemini delegates source edits, code review, builds, tests, work in other folders
 
 The bridge provides 14 MCP tools. `bind`, `unbind`, `submit`, `status`, `list_tasks`, `recent_replies`, `dismiss`, `resume_draft`, `steer`, `interrupt`, `approve`, and `watch` manage sessions and tasks. Two read-only tools work from the current workspace without a binding.
 
-- `list_codex_models` shows the effective model settings and the configured provider's catalog, including available reasoning efforts and reference service tiers. It leaves those settings unchanged.
+- `list_codex_models` shows the effective model settings and the configured provider's catalog. By default, available reasoning efforts and service tiers are lists of names. Use `detail: "full"` to get the description objects. Pagination is the same in both views.
 - `list_codex_threads` shows recent unarchived sessions recorded in the local Codex index for this exact workspace. It can include sessions saved under other accounts and returns titles and links you can use with `bind`. The index can lag behind recent activity. If it is unavailable, the tool reports the error.
 
-To add these tools to an existing installation, rerun the installer for the same scope and restart Antigravity.
+`dismiss`, `resume_draft`, `recent_replies`, `list_codex_models`, and `list_codex_threads` load on demand through Antigravity's local schema cache and `call_mcp_tool`. The other tools are loaded eagerly, and `watch` runs in the background. Rerun the installer for the same scope and restart Antigravity to pick up these settings.
 
 ## Completion, files, and local data
 

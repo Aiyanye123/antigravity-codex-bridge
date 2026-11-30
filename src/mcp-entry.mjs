@@ -140,28 +140,28 @@ function reportStatus(task, watchState, extra = {}, {
   });
 }
 
-function completedWatch(task, signal, evidenceMode) {
+function completedWatch(task, signal, report) {
   signal.throwIfAborted();
-  const report = { reportMode: "summary", evidenceMode };
   if (!task.thread_id || !task.turn_id || !codexTerminalStates.has(task.state)) {
     return reportStatus(task, undefined, {}, report);
   }
 
   const turnTaskIds = taskIdsForTurn(database, task);
   const key = JSON.stringify([task.owner, task.thread_id, task.turn_id]);
-  const reportedBy = completedWatches.get(key);
-  if (reportedBy && turnTaskIds.length > 1) {
+  const previous = completedWatches.get(key);
+  const upgradesReport = previous?.reportMode === "summary" && report.reportMode === "full";
+  if (previous && turnTaskIds.length > 1 && !upgradesReport) {
     return reportStatus(task, undefined, {
-      shared_turn_reported_by: reportedBy,
+      shared_turn_reported_by: previous.taskId,
       report_note: "同一 Codex 回合的结果已由其他等待通知返回，可查询任务查看完整回复。",
     }, { turnTaskIds });
   }
 
   const result = reportStatus(task, undefined, {}, { ...report, turnTaskIds });
-  // Keep the first result even if another task is only associated with this turn later.
-  if (!reportedBy) {
-    if (completedWatches.size >= completedWatchLimit) completedWatches.delete(completedWatches.keys().next().value);
-    completedWatches.set(key, task.id);
+  // Track the deepest result even if another task is only associated with this turn later.
+  if (!previous || upgradesReport) {
+    if (!previous && completedWatches.size >= completedWatchLimit) completedWatches.delete(completedWatches.keys().next().value);
+    completedWatches.set(key, { taskId: task.id, reportMode: report.reportMode });
   }
   return result;
 }
@@ -198,13 +198,32 @@ function draftUri(directory, message) {
   return `codex://threads/new?${new URLSearchParams({ path: directory, prompt: message })}`;
 }
 
+function assertBindSlot(binding, threadId) {
+  if (binding?.pending_task_id) {
+    throw new Error("目标并行会话已有待处理的首个任务。请先查询、恢复或明确放弃原任务，再绑定派发。");
+  }
+  if (binding?.thread_id && binding.thread_id !== threadId) {
+    throw new Error("目标并行会话已绑定到其他 Codex 会话。请先明确换绑或解绑，再派发。");
+  }
+}
+
 function createTask(id, owner, sessionName, prompt, target, explicitNewChat, pendingTaskId) {
   assertRunning();
   const markedPrompt = `[AGY Codex task: ${id}]\n\n${prompt}`;
   return transaction(database, () => {
     const binding = getBinding(database, owner, sessionName);
     assertNoDirectWriter(database, owner, sessionName, target.threadId);
-    if (!explicitNewChat && (binding?.thread_id ?? null) !== target.threadId) {
+    if (target.bindSession) {
+      assertBindSlot(binding, target.threadId);
+      const savedMode = binding?.thread_id ? binding.execution_mode : defaultMode;
+      if (!target.requestedMode && savedMode !== target.mode) {
+        throw new Error("目标并行会话的执行模式在派发前发生了变化，请核对后重试。");
+      }
+      const previous = bindingWorktree(binding);
+      const worktree = target.boundWorktree;
+      if (worktree && previous && sameWorkspace(worktree.path, previous.path)) worktree.base_commit = previous.base_commit;
+      saveBinding(database, owner, sessionName, target.threadId, null, target.directory, worktree, savedMode);
+    } else if (!explicitNewChat && (binding?.thread_id ?? null) !== target.threadId) {
       throw new Error("当前绑定在派发任务前发生了变化，请确认目标会话。");
     }
     if (binding?.pending_task_id) {
@@ -472,6 +491,7 @@ server.registerTool("submit", {
     prompt: z.string().trim().min(1).max(12000),
     new_chat: z.boolean().optional(),
     session_name: sessionNameParam,
+    bind_session: z.string().min(1).max(200).optional().describe("用户明确要求绑定并派发时，传目标 Codex 会话深链接或 UUID。仅用于空槽位或相同目标。"),
     worktree: z.boolean().optional().describe("为新会话创建独立 Git 工作树。"),
     execution_mode: z.enum(["app", "cli"]).optional(),
     sandbox: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional().describe("CLI 模式的沙箱覆盖，省略时沿用 Codex 配置。"),
@@ -483,17 +503,22 @@ server.registerTool("submit", {
     follow_up_task_id: z.string().uuid().optional().describe("跟进任务时传原任务 ID，以核对目标会话。"),
   },
 }, async ({
-  prompt, new_chat: newChat, session_name: sessionName = defaultSession, worktree: isolated,
+  prompt, new_chat: newChat, session_name: sessionName = defaultSession, bind_session: bindSession, worktree: isolated,
   follow_up_task_id: followUpTaskId, execution_mode: requestedMode, sandbox, approval_policy: approvalPolicy,
   model, effort, persist_thread_settings: persistThreadSettings, image_paths: imagePaths = [],
 }, context) => {
   assertRunning();
   const owner = conversationOwner(context);
   const binding = getBinding(database, owner, sessionName);
-  let threadId = newChat ? null : binding?.thread_id ?? null;
+  if (bindSession && (newChat || isolated || followUpTaskId)) {
+    throw new Error("bind_session 与 new_chat: true、worktree: true、follow_up_task_id 互斥。");
+  }
+  const bindThreadId = bindSession ? threadIdFrom(bindSession) : null;
+  if (bindThreadId) assertBindSlot(binding, bindThreadId);
+  let threadId = newChat ? null : bindThreadId ?? binding?.thread_id ?? null;
   if (followUpTaskId) threadId = validateFollowUp(database, owner, followUpTaskId, newChat, sessionName);
   if (threadId && isolated) throw new Error("只能为新会话创建工作树。请选择未绑定的并行会话或明确另开会话。");
-  const mode = requestedMode ?? (threadId ? binding.execution_mode : defaultMode);
+  const mode = requestedMode ?? (threadId && binding?.thread_id ? binding.execution_mode : defaultMode);
   const hasDirectOverrides = Boolean(sandbox || approvalPolicy || model || effort || imagePaths.length);
   if (mode === "app" && (hasDirectOverrides || persistThreadSettings)) {
     throw new Error('App 模式不接受 CLI 专属选项或图片附件。请指定 execution_mode: "cli"。');
@@ -504,8 +529,11 @@ server.registerTool("submit", {
   if (imagePaths.length) await validateImagePaths(imagePaths);
   const id = randomUUID();
   const worktree = isolated ? await planWorktree(workspace, id, sessionName) : null;
-  const actualWorkspace = threadId ? await readDispatchWorkspace(threadId, binding.workspace, mode) : worktree?.path ?? workspace;
-  const target = { directory: actualWorkspace, threadId, worktree, mode, requestedMode };
+  const boundThread = bindThreadId ? await readThread(bindThreadId) : null;
+  const boundWorktree = boundThread ? await inspectWorktree(boundThread.directory) : null;
+  const actualWorkspace = boundThread?.directory ??
+    (threadId ? await readDispatchWorkspace(threadId, binding.workspace, mode) : worktree?.path ?? workspace);
+  const target = { directory: actualWorkspace, threadId, worktree, mode, requestedMode, bindSession: Boolean(bindThreadId), boundWorktree };
   const task = createTask(id, owner, sessionName, prompt, target, newChat, binding?.pending_task_id);
   if (task.pending) {
     return reportStatus(task.pending, null, {
@@ -546,8 +574,10 @@ server.registerTool("submit", {
     if (threadId) await queueTask(codex, actualWorkspace, threadId, task.message);
     else await startDesktop(task.uri);
   } catch (error) {
-    if (!threadId && error.code !== "APP_OPEN_UNCONFIRMED") {
-      failBeforeDispatch(owner, sessionName, task, error.message);
+    const queueDidNotStart = bindThreadId && error.syscall === `spawn ${codex}`;
+    if (queueDidNotStart || (!threadId && error.code !== "APP_OPEN_UNCONFIRMED")) {
+      const failure = queueDidNotStart ? `未启动 Codex App 队列（${error.code}）。已保留会话绑定。` : error.message;
+      failBeforeDispatch(owner, sessionName, task, failure);
       taskChanges.emit(task.id);
       return reportStatus(taskById(owner, task.id), null, {
         new_task_dispatched: false, ...(worktree && { worktree, worktree_note: worktreeNotice(worktree) }),
@@ -657,8 +687,11 @@ server.registerTool("recent_replies", {
 });
 
 server.registerTool("list_codex_models", {
-  description: "只读查询当前工作区的 Codex 模型配置和该提供商的模型目录，包含推理强度和服务档位参考。",
-  inputSchema: z.strictObject({ cursor: z.string().optional(), limit: z.number().int().min(1).max(100).default(30) }),
+  description: "只读查询当前工作区的 Codex 模型配置和目录。detail=full 可查看推理强度与服务档位的说明。",
+  inputSchema: z.strictObject({
+    cursor: z.string().optional(), limit: z.number().int().min(1).max(100).default(30),
+    detail: z.enum(["compact", "full"]).default("compact"),
+  }),
   annotations: { readOnlyHint: true, openWorldHint: false },
 }, async options => reply(await listCodexModels(reader, workspace, options)));
 
@@ -767,13 +800,18 @@ server.registerTool("approve", {
 });
 
 server.registerTool("watch", {
-  description: "后台等待任务到达审批、用户输入或终态。回应后仍在执行时再调用。终态摘要默认附精简证据。",
-  inputSchema: { task_id: z.string().uuid(), evidence_mode: evidenceModeParam },
-}, async ({ task_id: taskId, evidence_mode: evidenceMode = "compact" }, context) => {
+  description: "后台等待任务到达审批、用户输入或终态。回应后仍在执行时再调用。终态默认返回摘要，report_mode=full 返回完整回复。",
+  inputSchema: {
+    task_id: z.string().uuid(), report_mode: z.enum(["summary", "full"]).optional(), evidence_mode: evidenceModeParam,
+  },
+}, async ({
+  task_id: taskId, report_mode: reportMode = "summary", evidence_mode: evidenceMode = reportMode === "full" ? "none" : "compact",
+}, context) => {
   const owner = conversationOwner(context);
   const task = taskById(owner, taskId);
   if (!task) throw new Error("当前 Antigravity 对话没有这条桥接任务。");
-  if (!ongoing.has(task.state)) return completedWatch(task, context.signal, evidenceMode);
+  const report = { reportMode, evidenceMode };
+  if (!ongoing.has(task.state)) return completedWatch(task, context.signal, report);
   if (watching.has(taskId)) return reportStatus(task, "already_watching");
   watching.add(taskId);
   try {
@@ -781,7 +819,7 @@ server.registerTool("watch", {
     if (waitingForUser.has(result.state)) return reportStatus(result, "action_required");
     if (result.execution_mode === "cli" && result.state === "dispatch_unknown") return reportStatus(result, "unconfirmed");
     if (ongoing.has(result.state)) return reportStatus(result, "timed_out", {}, { reportMode: "summary", evidenceMode });
-    return completedWatch(result, context.signal, evidenceMode);
+    return completedWatch(result, context.signal, report);
   } finally {
     watching.delete(taskId);
   }

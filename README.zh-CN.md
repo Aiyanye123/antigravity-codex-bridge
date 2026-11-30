@@ -100,6 +100,8 @@ Codex App 模式（`app`）会打开预填的 App 草稿。确认内容后保留
 
 Gemini 确认绑定和工作目录后，你就可以在 Antigravity 提任务。App 模式下，任务会进入该 Codex 会话的 App 队列，使用其工作目录和模型设置。任务一直显示已入队时，在 Codex App 打开对应会话查看。
 
+你明确给出 Codex 会话链接或 UUID 并要求派发时，Gemini 可在一次 `submit` 中用 `bind_session` 完成两步。目标槽位必须未绑定或已指向同一会话，且待发草稿已处理。同一会话沿用保存的执行模式。`bind_session` 与 `new_chat: true`、`worktree: true`、`follow_up_task_id` 互斥。建立绑定后派发失败会保留绑定，投递未确认时先查原任务。
+
 ### Codex CLI 模式与审批
 
 要切到 CLI 模式，可以让 Antigravity 在 `submit` 传入 `execution_mode: "cli"`，立即向新 Codex 会话或已绑定的 Codex 会话派发任务。同一绑定后续沿用 CLI 模式。要切回 App 模式，传 `execution_mode: "app"`。
@@ -113,6 +115,8 @@ CLI 回合结束后，桥接会释放对 Codex 会话的占用。该会话正被
 正在运行的 CLI 模式任务可用 `status` 加 `include_progress: true` 按需查看简短计划、当前操作、补丁记录、用量和模型改派。`can_steer` 与 `can_interrupt` 表示当前桥接能否发出中途调整或中断请求。连接不可用时会说明原因。普通进度更新期间，`watch` 继续等待。
 
 App 和 CLI 模式任务的 `watch` 终态回执与 `status(report_mode: "summary")` 默认使用 `evidence_mode: "compact"`。精简证据包含已观察到的命令总数（有记录时）、短命令结果、失败命令输出摘录，以及有界的成功原生补丁文件清单（`changed_files`），并标明移动目标和截断情况。用 `evidence_mode: "full"` 可展开桥接已保留的证据，包括成功命令输出。`status` 取全文或仅查状态时默认使用 `evidence_mode: "none"`。单独取证时可用 `status` 传 `report_mode: "none", evidence_mode: "full"`。需要核对 shell 写入或工作树最终净改动时，另查 Git 差异。实时进度与模型改派来自 CLI 模式，历史恢复会保留断线前已记录的改派。证据随任务回复保留 30 天。
+
+等待前已确定要看全文时，可用 `watch(report_mode: "full")`。它默认省略证据，也可显式指定 `evidence_mode`。多个任务共享同一回合时，摘要之后可返回一次全文，之后的等待省略重复回执。需要重新读取时仍可用 `status`。
 
 ### 并行安排任务
 
@@ -147,10 +151,10 @@ App 和 CLI 模式任务的 `watch` 终态回执与 `status(report_mode: "summar
 
 桥接提供 14 个 MCP 工具。`bind`、`unbind`、`submit`、`status`、`list_tasks`、`recent_replies`、`dismiss`、`resume_draft`、`steer`、`interrupt`、`approve` 和 `watch` 用于会话和任务操作。另有两个只读工具，可以在当前工作区直接使用，无需先绑定会话。
 
-- `list_codex_models` 显示当前生效的模型设置和对应提供商的模型目录，包括可用推理强度与供参考的服务档位。查询不会更改设置。
+- `list_codex_models` 显示当前生效的模型设置和对应提供商的模型目录。默认用名称列表显示可用推理强度与服务档位。用 `detail: "full"` 可获取带说明的完整对象，两种格式使用相同的分页方式。查询不会更改设置。
 - `list_codex_threads` 从 Codex 本地索引查找工作目录与当前工作区完全匹配的近期未归档会话，返回标题和可用于 `bind` 的链接。列表也可能包含使用其他账号时保存在本机的会话。索引可能滞后于最新活动，不可用时工具会报错。
 
-已有安装可在原范围重跑安装器，再重启 Antigravity 加载这两个工具。
+`dismiss`、`resume_draft`、`recent_replies`、`list_codex_models`、`list_codex_threads` 通过 Antigravity 的本地 schema 缓存和 `call_mcp_tool` 按需加载。其余工具预加载，`watch` 继续在后台运行。已有安装可在原范围重跑安装器，再重启 Antigravity 加载新配置。
 
 ## 完成通知、文件和本地数据
 

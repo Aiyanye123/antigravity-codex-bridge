@@ -433,12 +433,14 @@ test("packaged MCP summarizes latest tasks across named sessions and releases ab
   }
 });
 
-test("packaged MCP lists workspace Codex models and indexed threads with bounded, private output", async () => {
+test("packaged MCP lists workspace Codex models and indexed threads with bounded, private output", async t => {
   const workspace = path.join(scratch, "discovery workspace");
   mkdirSync(workspace);
   const thread = randomUUID();
   const older = randomUUID();
   const hidden = randomUUID();
+  const effortDescription = "Description of the reasoning effort and its tradeoffs. ".repeat(5).trim();
+  const tierDescription = "Description of the service tier and when it is available. ".repeat(4).trim();
   const program = `
     const core = require("./core.cjs");
     const assert = require("node:assert/strict");
@@ -451,24 +453,30 @@ test("packaged MCP lists workspace Codex models and indexed threads with bounded
         if (method === "config/read") {
           assert.deepEqual(params, { cwd: workspace });
           configs++;
-          if (configs === 3) return { config: {} };
-          if (configs === 4) throw new Error("workspace config unreadable");
+          if (configs === 4) return { config: {} };
+          if (configs === 5) throw new Error("workspace config unreadable");
           return { config: { model_provider: "project-provider", model: "project-model", model_reasoning_effort: "high" }, origins: {} };
         }
         if (method === "model/list") {
-          const expected = configs === 3 ? { limit: 30 } : { modelProvider: "project-provider", limit: 30 };
-          if (configs === 2) {
+          const expected = configs === 4 ? { limit: 30 } : { modelProvider: "project-provider", limit: 30 };
+          if (configs === 3) {
             assert.deepEqual(params, { ...expected, limit: 100, cursor: "model-page" });
             return { data: [], nextCursor: null };
           }
           assert.deepEqual(params, { ...expected, cursor: undefined });
-          if (configs === 3) return { data: [], nextCursor: null };
-          if (configs === 5) throw new Error("provider catalog unavailable");
-          assert.equal(configs, 1);
-          return { data: [{ id: "id-1", model: "project-model", displayName: "Project Model", isDefault: false,
+          if (configs === 4) return { data: [], nextCursor: null };
+          if (configs === 6) throw new Error("provider catalog unavailable");
+          assert.ok(configs === 1 || configs === 2);
+          const data = Array.from({ length: 30 }, (_, index) => ({
+            id: "id-" + index, model: "project-model-" + index, displayName: "Project Model " + index, isDefault: index === 0,
             inputModalities: ["text", "image"], defaultReasoningEffort: "medium", upgrade: "omitted",
-            supportedReasoningEfforts: [{ reasoningEffort: "high", description: "Detailed" }], defaultServiceTier: "priority",
-            serviceTiers: [{ id: "priority", name: "Priority", description: "Faster" }] }], nextCursor: "model-page" };
+            supportedReasoningEfforts: ["low", "medium", "high", "xhigh"].map(reasoningEffort => ({
+              reasoningEffort, description: ${JSON.stringify(effortDescription)},
+            })),
+            defaultServiceTier: "priority",
+            serviceTiers: [{ id: "priority", name: "Priority", description: ${JSON.stringify(tierDescription)} }],
+          }));
+          return { data, nextCursor: "model-page" };
         }
         assert.equal(method, "thread/list");
         const expected = { cwd: workspace, archived: false, sortKey: "updated_at", sortDirection: "desc",
@@ -513,12 +521,26 @@ test("packaged MCP lists workspace Codex models and indexed threads with bounded
       assert.deepEqual(tools.find(tool => tool.name === name)?.annotations, { readOnlyHint: true, openWorldHint: false });
     }
     const configured = { model_provider: "project-provider", model: "project-model", reasoning_effort: "high" };
-    assert.deepEqual(await call(models), { workspace, configured, next_cursor: "model-page", models: [{
-      id: "id-1", model: "project-model", display_name: "Project Model", is_default: false, input_modalities: ["text", "image"],
-      default_reasoning_effort: "medium", supported_reasoning_efforts: [{ reasoning_effort: "high", description: "Detailed" }],
-      default_service_tier: "priority", service_tiers: [{ id: "priority", name: "Priority", description: "Faster" }],
-    }] });
-    assert.deepEqual(await call(models, { limit: 100, cursor: "model-page" }), { workspace, configured, models: [], next_cursor: null });
+    const compact = await invoke(models);
+    const full = await invoke(models, { detail: "full" });
+    const efforts = ["low", "medium", "high", "xhigh"];
+    const expectedModels = Array.from({ length: 30 }, (_, index) => ({
+      id: "id-" + index, model: "project-model-" + index, display_name: "Project Model " + index,
+      is_default: index === 0, input_modalities: ["text", "image"], default_reasoning_effort: "medium",
+      supported_reasoning_efforts: efforts, default_service_tier: "priority", service_tiers: ["Priority"],
+    }));
+    assert.deepEqual(compact.structuredContent, { workspace, configured, next_cursor: "model-page", models: expectedModels });
+    assert.deepEqual(full.structuredContent, { workspace, configured, next_cursor: "model-page", models: expectedModels.map(model => ({
+      ...model,
+      supported_reasoning_efforts: efforts.map(reasoning_effort => ({ reasoning_effort, description: effortDescription })),
+      service_tiers: [{ id: "priority", name: "Priority", description: tierDescription }],
+    })) });
+    const compactBytes = Buffer.byteLength(JSON.stringify(compact));
+    const fullBytes = Buffer.byteLength(JSON.stringify(full));
+    assert.ok(compactBytes < fullBytes / 4);
+    t.diagnostic(`30 models, MCP result bytes: compact=${compactBytes}, full=${fullBytes}`);
+    assert.deepEqual(await call(models, { limit: 100, cursor: "model-page", detail: "full" }),
+      { workspace, configured, models: [], next_cursor: null });
     assert.deepEqual((await call(models)).configured, { model_provider: null, model: null, reasoning_effort: null });
     await expectError(models, {}, /config\/read.*workspace config unreadable/);
     await expectError(models, {}, /model\/list.*provider catalog unavailable/);
@@ -794,6 +816,140 @@ test("MCP submit keeps CLI bindings and handles unreadable or occupied chats", a
   } finally { shutdownDb.close(); }
 });
 
+test("MCP submit binds and dispatches once without replacing other bindings or drafts", async () => {
+  const statePath = path.join(scratch, "submit-bind.sqlite");
+  const readsPath = path.join(scratch, "submit-bind-reads.txt");
+  const threads = Object.fromEntries(["app", "cli", "rejected", "unknown", "unavailable", "raced", "busy"]
+    .map(name => [name, randomUUID()]));
+  const db = core.openDatabase(statePath);
+  core.saveBinding(db, "owner", "cli", threads.cli, null, scratch, null, "cli");
+  const busy = insertTask(db, "running", "other-owner", threads.busy);
+  db.prepare("UPDATE tasks SET writer_pid = ? WHERE id = ?").run(process.pid, busy);
+  writeFileSync(readsPath, "");
+
+  const codex = `
+    const send = message => console.log(JSON.stringify(message));
+    require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialized") return;
+      if (method === "initialize") return send({ id, result: {} });
+      if (method === "thread/resume") {
+        if (params.threadId === ${JSON.stringify(threads.rejected)}) {
+          return send({ id, error: { code: -32600, message: "resume rejected" } });
+        }
+        if (params.threadId !== ${JSON.stringify(threads.cli)}) throw new Error("unexpected CLI target");
+        return send({ id, result: { thread: { id: params.threadId } } });
+      }
+      if (method !== "turn/start") throw new Error("unexpected RPC " + method);
+      const turn = { id: require("node:crypto").randomUUID(), status: "completed", items: [] };
+      send({ id, result: { turn } });
+      send({ method: "turn/completed", params: { threadId: params.threadId, turn } });
+    });
+  `;
+  const program = `
+    const childProcess = require("node:child_process");
+    const { spawn } = childProcess;
+    childProcess.spawn = (_, __, options) => spawn(process.execPath, ["-e", ${JSON.stringify(codex)}], options);
+    const core = require("./core.cjs");
+    const { appendFileSync } = require("node:fs");
+    const { workspace, statePath, readsPath, threads } = ${JSON.stringify({ workspace: scratch, statePath, readsPath, threads })};
+    let originalPrompt;
+    core.CodexReader = class { close() {} async read(method, { threadId }) {
+      if (method === "thread/turns/list" && threadId === threads.unknown && originalPrompt) return { data: [{
+        id: require("node:crypto").randomUUID(), status: "completed",
+        items: [{ type: "userMessage", content: [{ type: "text", text: originalPrompt }] },
+          { type: "agentMessage", phase: "final_answer", text: "Recovered original task" }],
+      }] };
+      if (method !== "thread/read") throw new Error("unexpected read");
+      appendFileSync(readsPath, threadId + "\\n");
+      if (threadId === threads.raced) {
+        const other = core.openDatabase(statePath);
+        core.saveBinding(other, "owner", "raced", threads.app, null, workspace, null);
+        other.close();
+      }
+      return { thread: { id: threadId, cwd: workspace } };
+    } };
+    core.queueTask = async (_, cwd, threadId, prompt) => {
+      if (cwd !== workspace) throw new Error("unexpected dispatch directory");
+      if (threadId === threads.unknown) {
+        originalPrompt = prompt;
+        throw Object.assign(new Error("queue timed out"), { killed: true });
+      }
+      if (threadId === threads.unavailable) {
+        throw Object.assign(new Error("spawn mock-codex ENOENT"), { code: "ENOENT", syscall: "spawn mock-codex" });
+      }
+      if (threadId !== threads.app) throw new Error("unexpected App target");
+    };
+    core.startDesktop = async () => {};
+    process.argv = ["node", "mcp", workspace, statePath, "mock-codex"];
+    require("./mcp.cjs");
+  `;
+  const client = new Client({ name: "submit-bind-test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
+  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  const call = async (name, args) => {
+    const result = await invoke(name, args);
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return JSON.parse(result.content[0].text);
+  };
+  const bindAndSubmit = (session_name, bind_session, options) => call("submit", { prompt: "task", session_name, bind_session, ...options });
+  const binding = name => core.getBinding(db, "owner", name);
+  const expectRejected = async (slot, thread, options, pattern) => {
+    const rejected = await invoke("submit", { prompt: "task", session_name: slot, bind_session: thread, ...options });
+    assert.equal(rejected.isError, true);
+    assert.match(rejected.content[0].text, pattern);
+  };
+  try {
+    const first = await bindAndSubmit("app", `codex://threads/${threads.app}`);
+    assert.equal(first.state, "queued");
+    assert.equal(first.bound_thread_id, threads.app);
+    assert.equal(binding("app").workspace, scratch);
+    assert.equal(readFileSync(readsPath, "utf8"), threads.app + "\n");
+
+    const reused = await bindAndSubmit("cli", threads.cli);
+    assert.equal(reused.execution_mode, "cli");
+    assert.equal((await call("watch", { task_id: reused.task_id })).state, "no_report");
+    assert.equal(binding("cli").execution_mode, "cli");
+    assert.equal(readFileSync(readsPath, "utf8"), [threads.app, threads.cli, ""].join("\n"));
+
+    await expectRejected("app", threads.cli, {}, /已绑定到其他 Codex 会话.*换绑或解绑/);
+    const draft = await call("submit", { prompt: "draft", session_name: "draft" });
+    assert.equal(draft.state, "awaiting_send");
+    await expectRejected("draft", threads.app, {}, /待处理的首个任务/);
+    assert.equal(binding("draft").pending_task_id, draft.task_id);
+    for (const options of [{ new_chat: true }, { worktree: true }, { follow_up_task_id: first.task_id }]) {
+      await expectRejected("conflicting", threads.app, options, /bind_session.*互斥/);
+    }
+    await expectRejected("cli", threads.cli, { model: "changed" }, /persist_thread_settings/);
+    assert.equal(readFileSync(readsPath, "utf8"), [threads.app, threads.cli, ""].join("\n"));
+
+    await expectRejected("raced", threads.raced, {}, /已绑定到其他 Codex 会话/);
+    assert.equal(binding("raced").thread_id, threads.app);
+    await expectRejected("busy", threads.busy, {}, /正被其他进程占用/);
+    for (const slot of ["conflicting", "raced", "busy"]) {
+      assert.deepEqual((await call("list_tasks", { session_name: slot })).tasks, []);
+    }
+
+    const rejected = await bindAndSubmit("rejected", threads.rejected, { execution_mode: "cli" });
+    assert.equal(rejected.state, "dispatch_failed");
+    assert.equal(binding("rejected").thread_id, threads.rejected);
+    const unavailable = await bindAndSubmit("unavailable", threads.unavailable);
+    assert.equal(unavailable.state, "dispatch_failed");
+    assert.equal(unavailable.new_task_dispatched, false);
+    assert.equal(binding("unavailable").thread_id, threads.unavailable);
+
+    const unknown = await bindAndSubmit("unknown", threads.unknown);
+    assert.equal(unknown.state, "dispatch_unknown");
+    assert.equal(binding("unknown").thread_id, threads.unknown);
+    const recovered = await call("status", { session_name: "unknown", task_id: unknown.task_id, report_mode: "full" });
+    assert.equal(recovered.task_id, unknown.task_id);
+    assert.equal(recovered.report, "Recovered original task");
+  } finally {
+    await client.close();
+    db.close();
+  }
+});
+
 test("packaged MCP submits CLI overrides and native images with admission safeguards", async () => {
   const statePath = path.join(scratch, "direct-admission.sqlite");
   const workspace = path.join(scratch, "admission-workspace");
@@ -1040,6 +1196,9 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
       directory: scratch, reason: "Inspect staged changes", available_decisions: ["accept", "decline"],
       command: "git diff", network: null, additional_permissions: null,
     }]);
+    const action = await call("watch", { task_id, report_mode: "full" });
+    assert.equal(action.watch_state, "action_required");
+    assert.deepEqual(action.approvals, initial.approvals);
     const patchRequest = await call("approve", { task_id, request_id: 10, decision: "accept" });
     assert.equal(patchRequest.resolved_request_id, 10);
     assert.equal(patchRequest.state, "waiting_approval");
@@ -1058,6 +1217,7 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
       directory: scratch, reason: null, available_decisions: ["answer"],
       questions: [{ id: "target", header: "Target", question: "Which target?", options: [{ label: "Local", description: "Use local settings" }] }],
     }]);
+    assert.equal((await call("watch", { task_id, report_mode: "full" })).state, "waiting_user_input");
     const answered = await call("approve", { task_id, request_id: 12, decision: "answer", answers: { target: ["Local"] } });
     assert.equal(answered.state, "running");
     assert.deepEqual(answered.approvals, []);
@@ -1391,15 +1551,18 @@ test("MCP watches share one terminal receipt per owner and turn while manual sta
   const otherOwner = insertTask(db, "queued", "other-owner", thread);
   for (const id of [original, steered, otherOwner]) core.markAccepted(db, id, thread, turnId);
   const independent = [insertTask(db, "queued", "owner", thread), insertTask(db, "queued", "owner", thread)];
+  const fullFirst = [insertTask(db, "queued", "owner", thread), insertTask(db, "queued", "owner", thread)];
   db.close();
 
   const summary = "Shared work is complete.";
   const report = `AGY_SUMMARY_BEGIN\n${summary}\nAGY_SUMMARY_END\nDetails for all prompts.`;
   function turn(id, tasks, reportText) {
     const prompts = tasks.map(task => ({ type: "userMessage", content: [{ type: "text", text: `[AGY Codex task: ${task}]\n\nwork` }] }));
-    return { id, status: "completed", items: [...prompts, { type: "agentMessage", phase: "final_answer", text: reportText }] };
+    const command = { type: "commandExecution", status: "completed", command: "git status", exitCode: 0, aggregatedOutput: "clean" };
+    return { id, status: "completed", items: [...prompts, command, { type: "agentMessage", phase: "final_answer", text: reportText }] };
   }
   const turns = [turn(turnId, [original, steered, laterMarker], report),
+    turn(randomUUID(), fullFirst, report),
     ...independent.map((id, index) => turn(randomUUID(), [id], `Independent receipt ${index}`))];
   const program = `
     const core = require("./core.cjs");
@@ -1435,6 +1598,7 @@ test("MCP watches share one terminal receipt per owner and turn while manual sta
     const sharedIds = [original, steered, laterMarker];
     assert.equal(first.report_kind, "summary");
     assert.equal(first.report, summary);
+    assert.deepEqual(first.tool_results, [{ command: "git status", status: "completed", exit_code: 0 }]);
     for (const result of [first, ...duplicates]) {
       assert.equal(result.state, "reported");
       assert.deepEqual(result.shared_turn_task_ids, sharedIds);
@@ -1444,10 +1608,25 @@ test("MCP watches share one terminal receipt per owner and turn while manual sta
       assert.equal(result.has_report, true);
       assert.equal(result.shared_turn_reported_by, steered);
     }
+    const upgraded = await call("watch", { task_id: original, report_mode: "full" });
+    assert.equal(upgraded.report_kind, "full");
+    assert.equal(upgraded.report, report);
+    assert.equal(upgraded.tool_results, undefined);
+    const repeatFull = await call("watch", { task_id: laterMarker, report_mode: "full" });
+    assert.equal(repeatFull.report, undefined);
+    assert.equal(repeatFull.shared_turn_reported_by, original);
     for (const [mode, expected] of [["summary", summary], ["full", report]]) {
       const status = await call("status", { task_id: original, report_mode: mode });
       assert.equal(status.report, expected);
       assert.deepEqual(status.shared_turn_task_ids, sharedIds);
+    }
+    const initialFull = await call("watch", { task_id: fullFirst[0], report_mode: "full", evidence_mode: "full" });
+    assert.equal(initialFull.report, report);
+    assert.equal(initialFull.tool_results[0].output, "clean");
+    for (const report_mode of ["summary", "full"]) {
+      const duplicate = await call("watch", { task_id: fullFirst[1], report_mode });
+      assert.equal(duplicate.report, undefined);
+      assert.equal(duplicate.shared_turn_reported_by, fullFirst[0]);
     }
     const sameTurnOtherOwner = await call("watch", { task_id: otherOwner }, "other-owner");
     assert.equal(sameTurnOtherOwner.report, summary);

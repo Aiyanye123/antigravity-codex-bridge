@@ -11,6 +11,7 @@ const root = path.dirname(script);
 const warningFlag = "--disable-warning=ExperimentalWarning";
 const toolNames = ["bind", "unbind", "submit", "steer", "interrupt", "approve", "resume_draft", "dismiss",
   "list_tasks", "recent_replies", "list_codex_models", "list_codex_threads", "status", "watch"];
+const lazyTools = new Set(["dismiss", "resume_draft", "recent_replies", "list_codex_models", "list_codex_threads"]);
 const windows = process.platform === "win32";
 const usage = `Usage: node install.mjs [--global | --workspace <path>]
                         [--state-directory <path>] [--default-mode <app|cli>]`;
@@ -173,7 +174,10 @@ async function install(argv) {
 
   const args = [warningFlag, server, project, path.join(stateRoot, "bridge.sqlite"), codex];
   if (mode === "cli") args.push(mode);
-  const tools = Object.fromEntries(toolNames.map(name => [name, { eager: true, ...(name === "watch" && { background: "always" }) }]));
+  const tools = Object.fromEntries(toolNames.map(name => [name, {
+    ...(!lazyTools.has(name) && { eager: true }),
+    ...(name === "watch" && { background: "always" }),
+  }]));
   const desired = { ...entry, command: node, args, timeoutSeconds: 3700, tools };
   if (!isDeepStrictEqual(entry, desired)) {
     config.mcpServers.codex_bridge = desired;
