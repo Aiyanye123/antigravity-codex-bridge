@@ -54,7 +54,11 @@ The existing PowerShell 7 entry point on Windows accepts the same settings.
 .\Install.ps1 -Global
 ```
 
-Start `agy --agent agydex` from the folder where Codex should work. To scope the bridge to one project, run `node install.mjs --workspace <path>` from the bridge directory. Keep the bridge's installation folder in place because Antigravity references files there.
+To scope the bridge to one project, run `node install.mjs --workspace <path>` or `.\Install.ps1 -Workspace <path>` from the bridge directory. In an interactive terminal, either scope opens a menu when you omit the mode flag. Use the up or down arrow and press Enter to choose Codex App or CLI mode. The menu starts on App for a new install and highlights CLI as the current choice when reinstalling an existing CLI configuration. Press Esc or Ctrl+C to cancel.
+
+For scripts, pass `--default-mode app` or `--default-mode cli` (PowerShell `-DefaultMode app` or `-DefaultMode cli`) to skip the menu. With redirected input or output, omitting the mode flag defaults to App.
+
+Start `agy --agent agydex` from the folder where Codex should work. Keep the bridge's installation folder in place because Antigravity references files there.
 
 ### Use Codex CLI mode
 
@@ -71,7 +75,7 @@ Install antigravity-codex-bridge for my current user on this computer.
 Read and follow the README at https://github.com/Aiyanye123/antigravity-codex-bridge
 If you are already in a local copy of the project, use it. Otherwise, clone it with Git or download the ZIP into a permanent folder my user can write to. Preserve any existing configuration and session database.
 Check for Node.js 22.13+, Antigravity CLI, and the native Codex CLI. Check codex queue --help and codex app-server --help. For App mode, check Codex App. Use the official guides linked in the README for missing prerequisites and tell me if sign-in or a system prompt needs my attention.
-Run node install.mjs --global from the bridge folder. Add --default-mode cli if I asked for CLI-only operation. If there is a configuration conflict, preserve the existing files and tell me where it is.
+Run node install.mjs --global --default-mode app from the bridge folder. Use --default-mode cli if I asked for CLI-only operation. If there is a configuration conflict, preserve the existing files and tell me where it is.
 Use agy agents and agy mcp list to verify that agydex and codex_bridge are available. Tell me where the bridge is installed, what you verified, and how to run agy --agent agydex from my work folder. Verify the installation without dispatching a real task.
 ```
 

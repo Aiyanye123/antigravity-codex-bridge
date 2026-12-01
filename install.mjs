@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { clearScreenDown, createInterface, cursorTo, emitKeypressEvents, moveCursor } from "node:readline";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 
@@ -25,7 +27,120 @@ function options(argv) {
   if (global && workspace !== undefined) throw new Error("--global cannot be combined with --workspace.");
   if (mode !== undefined && !["app", "cli"].includes(mode)) throw new Error("--default-mode must be app or cli.");
   if (workspace === "" || stateDirectory === "") throw new Error("Workspace and state directory paths must be nonempty.");
-  return { global, workspace, stateDirectory, mode: mode ?? "app", help };
+  return { global, workspace, stateDirectory, mode, help };
+}
+
+const modeNames = { app: "Codex App mode", cli: "Codex CLI mode" };
+
+async function chooseWithKeys(input, output, initial, draw) {
+  const keys = new PassThrough();
+  emitKeypressEvents(keys);
+  const wasRaw = Boolean(input.isRaw);
+  let mode = initial;
+  let cancel, onError;
+  const clearOptions = () => {
+    moveCursor(output, 0, -2);
+    cursorTo(output, 0);
+    clearScreenDown(output);
+  };
+  let drawn = false;
+  input.setRawMode(true);
+  try {
+    output.write("\x1b[?25l");
+    draw(mode);
+    drawn = true;
+    return await new Promise((resolve, reject) => {
+      const finish = choice => {
+        keys.removeAllListeners("keypress");
+        resolve(choice);
+      };
+      cancel = () => finish();
+      onError = reject;
+      input.once("end", cancel);
+      input.once("error", onError);
+      process.once("SIGINT", cancel);
+      keys.on("keypress", (_text, key) => {
+        const { name, ctrl } = key;
+        if (name === "escape" || (ctrl && name === "c")) return cancel();
+        if (name === "return" || name === "enter") return finish(mode);
+        let next = mode;
+        if (name === "1") next = "app";
+        else if (name === "2") next = "cli";
+        else if (["up", "down", "k", "j", "tab"].includes(name)) next = mode === "app" ? "cli" : "app";
+        if (next === mode) return;
+        mode = next;
+        clearOptions();
+        draw(mode);
+      });
+      input.pipe(keys);
+    });
+  } finally {
+    input.unpipe(keys);
+    keys.removeAllListeners("keypress");
+    keys.destroy();
+    if (cancel) {
+      input.off("end", cancel);
+      input.off("error", onError);
+      process.off("SIGINT", cancel);
+    }
+    input.pause();
+    try {
+      input.setRawMode(wasRaw);
+    } finally {
+      if (drawn) clearOptions();
+      output.write("\x1b[?25h");
+    }
+  }
+}
+
+async function chooseWithLines(input, output, initial) {
+  const lines = createInterface({ input, terminal: false });
+  const cancel = () => lines.close();
+  process.once("SIGINT", cancel);
+  try {
+    for await (const line of lines) {
+      const choice = line.trim();
+      if (choice === "") return initial;
+      if (choice === "1") return "app";
+      if (choice === "2") return "cli";
+      if (choice === "\x1b" || choice === "\x03") return;
+      output.write("Enter 1 or 2, then press Enter.\n");
+    }
+  } finally {
+    process.off("SIGINT", cancel);
+    lines.close();
+  }
+}
+
+async function chooseDefaultMode(current) {
+  const input = process.stdin;
+  const output = process.stdout;
+  const initial = current ?? "app";
+  const raw = typeof input.setRawMode === "function";
+  const color = raw && !Object.hasOwn(process.env, "NO_COLOR") && output.hasColors?.();
+  const draw = selected => {
+    const rows = Object.entries(modeNames).map(([mode, label], index) => {
+      const active = mode === selected;
+      const row = `${active ? ">" : " "} ${index + 1}. ${label}${mode === current ? " (current)" : ""}`;
+      return active && color ? `\x1b[7m${row}\x1b[0m` : row;
+    });
+    output.write(rows.join("\n") + "\n");
+  };
+  output.write("Choose the default Codex mode.\n" +
+    "App opens drafts for new chats and queues turns in existing chats.\n" +
+    "CLI runs codex app-server with approvals in Antigravity.\n");
+  let mode;
+  if (raw) {
+    output.write("Use ↑/↓ or 1/2, then Enter. Esc cancels.\n");
+    mode = await chooseWithKeys(input, output, initial, draw);
+  } else {
+    draw(initial);
+    output.write("Enter 1 or 2, or press Enter to keep the selection. Ctrl+C cancels.\n");
+    mode = await chooseWithLines(input, output, initial);
+  }
+  if (!mode) throw new Error("Installation cancelled.");
+  output.write(`Selected default mode: ${modeNames[mode]}.\n`);
+  return mode;
 }
 
 function readText(file) {
@@ -134,7 +249,7 @@ function stateRootFrom(entry) {
 }
 
 async function install(argv) {
-  const { global, workspace, stateDirectory, mode, help } = options(argv);
+  const { global, workspace, stateDirectory, mode: requestedMode, help } = options(argv);
   if (help) { process.stdout.write(usage + "\n"); return; }
   try { await import("node:sqlite"); }
   catch { throw new Error("Use Node.js 22.13+ or 24 LTS with node:sqlite support."); }
@@ -146,10 +261,9 @@ async function install(argv) {
   const server = path.join(root, "mcp.cjs");
   if (!statSync(server, { throwIfNoEntry: false })?.isFile()) throw new Error(`Bridge file missing: ${server}`);
   let stateRoot = stateDirectory === undefined ? path.join(root, ".state") : path.resolve(stateDirectory);
-  const writes = [];
-
   const mcpPath = path.join(configRoot, "mcp_config.json");
-  const config = readJson(mcpPath, readText(mcpPath));
+  const previousConfig = readText(mcpPath);
+  const config = readJson(mcpPath, previousConfig);
   if (!Object.hasOwn(config, "mcpServers")) config.mcpServers = {};
   if (!object(config.mcpServers)) throw new Error(`Expected an mcpServers object in ${mcpPath}.`);
   const entry = config.mcpServers.codex_bridge;
@@ -172,6 +286,17 @@ async function install(argv) {
   }
   if (probe(codex, ["app-server", "--help"]).status !== 0) throw new Error("Update Codex CLI: codex app-server --help failed.");
 
+  const stateDirectoryInfo = statSync(stateRoot, { throwIfNoEntry: false });
+  if (stateDirectoryInfo && !stateDirectoryInfo.isDirectory()) throw new Error(`State directory must be a directory: ${stateRoot}`);
+  let agentWrites = planAgent(configRoot, stateRoot, previousStateRoot);
+  let mode = requestedMode ?? "app";
+  if (requestedMode === undefined && process.stdin.isTTY && process.stdout.isTTY) {
+    mode = await chooseDefaultMode(entry?.args[5] === "cli" ? "cli" : undefined);
+    if (readText(mcpPath) !== previousConfig) throw new Error(`Configuration changed while choosing a mode. Rerun the installer for ${mcpPath}.`);
+    agentWrites = planAgent(configRoot, stateRoot, previousStateRoot);
+  }
+
+  const writes = [];
   const args = [warningFlag, server, project, path.join(stateRoot, "bridge.sqlite"), codex];
   if (mode === "cli") args.push(mode);
   const tools = Object.fromEntries(toolNames.map(name => [name, {
@@ -183,10 +308,7 @@ async function install(argv) {
     config.mcpServers.codex_bridge = desired;
     writes.push({ file: mcpPath, text: JSON.stringify(config, null, 2) + "\n" });
   }
-  writes.push(...planAgent(configRoot, stateRoot, previousStateRoot));
-
-  const stateDirectoryInfo = statSync(stateRoot, { throwIfNoEntry: false });
-  if (stateDirectoryInfo && !stateDirectoryInfo.isDirectory()) throw new Error(`State directory must be a directory: ${stateRoot}`);
+  writes.push(...agentWrites);
   for (const { file, text } of writes) {
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, text, "utf8");

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, before, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -14,7 +14,7 @@ const tempRoot = realpathSync.native(tmpdir());
 const isWindows = process.platform === "win32";
 const warning = "--disable-warning=ExperimentalWarning";
 const pwsh = isWindows && execFileSync("pwsh", ["-NoProfile", "-Command", "[Console]::Write((Get-Process -Id $PID).Path)"], { encoding: "utf8" });
-let scratch, bridge, invocation, bin, env, sourceAgent, codex, queueProbe, serverProbe;
+let scratch, bridge, invocation, bin, env, sourceAgent, codex, queueProbe, serverProbe, mockTty;
 
 const json = file => JSON.parse(readFileSync(file, "utf8"));
 const writeJson = (file, value) => writeFileSync(file, JSON.stringify(value));
@@ -52,6 +52,26 @@ before(() => {
   const profile = path.join(scratch, "test-profile");
   env = { ...process.env, USERPROFILE: profile, HOME: profile,
     PATH: [bin, ...(isWindows ? [path.dirname(pwsh)] : [])].join(path.delimiter) };
+  mockTty = pathToFileURL(path.join(scratch, "mock-tty.mjs")).href;
+  writeFileSync(fileURLToPath(mockTty), `
+    import assert from "node:assert/strict";
+    import { PassThrough } from "node:stream";
+    const input = new PassThrough();
+    input.isTTY = true;
+    if (process.env.AGY_TEST_LINE_INPUT !== "true") {
+      input.isRaw = false;
+      input.setRawMode = value => { input.isRaw = value; };
+    }
+    Object.defineProperty(process, "stdin", { value: input });
+    process.stdout.isTTY = true;
+    process.stdout.hasColors = () => true;
+    setImmediate(() => input.write(JSON.parse(process.env.AGY_TEST_KEYS)));
+    process.once("exit", () => {
+      assert.ok(!input.isRaw, "raw mode must be restored");
+      for (const event of ["data", "end", "error", "keypress"]) assert.equal(input.listenerCount(event), 0, event);
+      assert.equal(process.listenerCount("SIGINT"), 0);
+    });
+  `);
 });
 
 after(() => {
@@ -68,9 +88,14 @@ after(() => {
   }
 });
 
-function install(args, { wrapper = false, cwd = invocation, testEnv = env, error } = {}) {
+function install(args, { wrapper = false, cwd = invocation, testEnv = env, error, keys, lineInput = false } = {}) {
   const command = wrapper ? pwsh : process.execPath;
-  const prefix = wrapper ? ["-NoProfile", "-File", path.join(bridge, "Install.ps1")] : [warning, path.join(bridge, "install.mjs")];
+  const prefix = wrapper ? ["-NoProfile", "-File", path.join(bridge, "Install.ps1")] : [warning];
+  if (keys !== undefined) {
+    prefix.push("--import", mockTty);
+    testEnv = { ...testEnv, AGY_TEST_KEYS: JSON.stringify(keys), AGY_TEST_LINE_INPUT: String(lineInput), NO_COLOR: "1" };
+  }
+  if (!wrapper) prefix.push(path.join(bridge, "install.mjs"));
   const result = spawnSync(command, [...prefix, ...args], { encoding: "utf8", cwd, env: testEnv, timeout: 20000 });
   assert.ifError(result.error);
   if (error) {
@@ -91,6 +116,73 @@ function workspace(name) {
 function files(configRoot) {
   return { agent: path.join(configRoot, "agents/agydex/agent.md"), mcp: path.join(configRoot, "mcp_config.json") };
 }
+
+function modeInstallArgs(dir) {
+  return ["--workspace", dir, "--state-directory", path.join(scratch, "mode-test-state")];
+}
+
+test("TTY first install offers App on Enter and switches to CLI with Down", t => {
+  const app = workspace("interactive-app");
+  const appOutput = install(modeInstallArgs(app), { keys: "\r" });
+  assert.match(appOutput, /> 1\. Codex App mode\n  2\. Codex CLI mode/);
+  assert.match(appOutput, /\x1b\[\?25hSelected default mode: Codex App mode\./);
+  assert.doesNotMatch(appOutput, /\x1b\[7m/);
+  assert.equal(json(files(path.join(app, ".agents")).mcp).mcpServers.codex_bridge.args.length, 5);
+  t.diagnostic(appOutput.slice(0, appOutput.indexOf("\x1b[2A")).replace("\x1b[?25l", "").trimEnd());
+
+  const cli = workspace("interactive-cli");
+  const cliOutput = install(modeInstallArgs(cli), { keys: "\x1b[B\r" });
+  assert.match(cliOutput, /  1\. Codex App mode\n> 2\. Codex CLI mode/);
+  assert.match(cliOutput, /Selected default mode: Codex CLI mode\./);
+  assert.equal(json(files(path.join(cli, ".agents")).mcp).mcpServers.codex_bridge.args[5], "cli");
+});
+
+test("TTY reinstall highlights the existing CLI mode and Up can switch to App", () => {
+  const dir = workspace("interactive-reinstall");
+  const args = modeInstallArgs(dir);
+  const { mcp } = files(path.join(dir, ".agents"));
+  install([...args, "--default-mode", "cli"]);
+  const output = install(args, { keys: "\r" });
+  assert.match(output, /> 2\. Codex CLI mode \(current\)/);
+  assert.match(output, /Selected default mode: Codex CLI mode\./);
+  assert.equal(json(mcp).mcpServers.codex_bridge.args[5], "cli");
+  const switched = install(args, { keys: "\x1b[A\r" });
+  assert.match(switched, /> 1\. Codex App mode\n  2\. Codex CLI mode \(current\)/);
+  assert.equal(json(mcp).mcpServers.codex_bridge.args.length, 5);
+});
+
+test("TTY Ctrl+C and Esc cancel before any installation writes", () => {
+  for (const [name, keys] of [["ctrl-c", "\x03"], ["escape", "\x1b"]]) {
+    const dir = workspace(name);
+    const state = path.join(scratch, `${name}-state`);
+    const output = install(["--workspace", dir, "--state-directory", state], { keys, error: /Installation cancelled/ });
+    assert.match(output, /Choose the default Codex mode/);
+    assert.match(output, /\x1b\[\?25h/);
+    assert.doesNotMatch(output, /Selected default mode/);
+    assert.deepEqual(readdirSync(dir), []);
+    assert.equal(existsSync(state), false);
+  }
+});
+
+test("explicit mode bypasses TTY input and non-TTY installation defaults to App", () => {
+  const dir = workspace("mode-bypass");
+  const args = modeInstallArgs(dir);
+  const { mcp } = files(path.join(dir, ".agents"));
+  const explicit = install([...args, "--default-mode", "cli"], { keys: "\x03" });
+  assert.doesNotMatch(explicit, /Choose the default Codex mode/);
+  assert.equal(json(mcp).mcpServers.codex_bridge.args[5], "cli");
+  const implicit = install(args);
+  assert.doesNotMatch(implicit, /Choose the default Codex mode/);
+  assert.equal(json(mcp).mcpServers.codex_bridge.args.length, 5);
+});
+
+test("TTY without raw support accepts numbered line input", () => {
+  const dir = workspace("mode-line-input");
+  const output = install(modeInstallArgs(dir), { keys: "2\n", lineInput: true });
+  assert.match(output, /Enter 1 or 2/);
+  assert.doesNotMatch(output, /\x1b\[/);
+  assert.equal(json(files(path.join(dir, ".agents")).mcp).mcpServers.codex_bridge.args[5], "cli");
+});
 
 test("isolated global install uses five arguments and keeps unchanged files and managed receipt", () => {
   const { agent, mcp } = files(path.join(env.HOME, ".gemini/config"));
@@ -210,7 +302,8 @@ test("conflicts protect the agent and unrelated server before any writes", () =>
   const originalAgent = readFileSync(agent, "utf8");
   const originalMcp = readFileSync(mcp, "utf8");
   writeFileSync(agent, "My coordinator\n");
-  install([...args, "--default-mode", "cli"], { error: /Custom coordinator preserved/ });
+  const output = install(args, { keys: "\r", error: /Custom coordinator preserved/ });
+  assert.doesNotMatch(output, /Choose the default Codex mode/);
   assert.equal(readFileSync(agent, "utf8"), "My coordinator\n");
   assert.equal(readFileSync(mcp, "utf8"), originalMcp);
   writeFileSync(agent, originalAgent);

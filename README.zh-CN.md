@@ -54,7 +54,11 @@ Windows 上也可以继续使用 PowerShell 7 入口。
 .\Install.ps1 -Global
 ```
 
-之后在目标项目目录运行 `agy --agent agydex`。如果只想在一个项目配置桥接，从桥接目录运行 `node install.mjs --workspace <路径>`。Antigravity 配置引用安装目录中的文件，请保留该目录。
+如果只想在一个项目配置桥接，从桥接目录运行 `node install.mjs --workspace <路径>` 或 `.\Install.ps1 -Workspace <路径>`。全局和工作区安装都可以在交互终端中省略模式参数，安装器会显示菜单。用上下方向键选择 Codex App 或 CLI 模式，按回车确认。首次安装高亮 App，重装现有 CLI 配置时高亮并标记当前的 CLI 模式。按 Esc 或 Ctrl+C 取消。
+
+脚本可以显式传入 `--default-mode app`、`--default-mode cli`，或使用 PowerShell 的 `-DefaultMode app`、`-DefaultMode cli` 跳过菜单。重定向输入或输出时，省略模式参数会使用 App。
+
+安装后在目标项目目录运行 `agy --agent agydex`。Antigravity 配置引用安装目录中的文件，请保留该目录。
 
 ### 使用 Codex CLI 模式
 
@@ -71,7 +75,7 @@ Windows 上也可以继续使用 PowerShell 7 入口。
 请先阅读并遵循仓库的 README，地址为 https://github.com/Aiyanye123/antigravity-codex-bridge
 如果已经在项目目录，优先使用现有副本。否则用 Git 克隆或下载 ZIP，放在当前用户可写、以后会保留的目录。保留现有配置和会话数据库。
 检查 Node.js 22.13+、Antigravity CLI 和原生 Codex CLI。检查 codex queue --help 和 codex app-server --help。App 模式还需检查 Codex App。缺失的依赖按 README 链接的官方指南安装。需要我完成登录或系统弹窗时，告诉我具体要做什么。
-从桥接目录运行 node install.mjs --global。如果我要求只用 CLI，加 --default-mode cli。安装器发现配置冲突时，保留原配置并告诉我冲突的位置。
+从桥接目录运行 node install.mjs --global --default-mode app。如果我要求只用 CLI，改用 --default-mode cli。安装器发现配置冲突时，保留原配置并告诉我冲突的位置。
 用 agy agents 和 agy mcp list 确认能找到 agydex 和 codex_bridge。最后告诉我安装位置和验证结果，以及如何在我的工作目录运行 agy --agent agydex。验证安装时无需派发真实任务。
 ```
 
