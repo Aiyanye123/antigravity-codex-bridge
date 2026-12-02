@@ -122,6 +122,8 @@ App 和 CLI 模式任务的 `watch` 终态回执与 `status(report_mode: "summar
 
 等待前已确定要看全文时，可用 `watch(report_mode: "full")`。它默认省略证据，也可显式指定 `evidence_mode`。多个任务共享同一回合时，摘要之后可返回一次全文，之后的等待省略重复回执。需要重新读取时仍可用 `status`。
 
+`watch`、`status`、`list_tasks` 及各绑定的最新任务可以为已回复回合显示可选的 `outcome`。`completed` 表示交付与必要验证已完成，`partial` 表示仍有工作或验证未完成，`blocked` 表示缺少关键前置条件。它是 Codex 对整轮的自评，不改变任务状态。摘要省略已识别的标签行，全文保留原样。
+
 ### 并行安排任务
 
 日常工作沿用默认会话 `default`。要并行时，让 Antigravity 把任务分别派往 `docs`、`feature-a` 等并行会话。恢复草稿或跟进任务时沿用原名称。`bindings` 总览会显示各绑定的 Codex 会话、工作目录、最新任务状态和待审批或待输入数量。要按时间查看全部并行会话的近期任务，让 Antigravity 调用 `list_tasks` 并传入 `all_sessions: true`，省略 `session_name`。
@@ -131,6 +133,10 @@ App 和 CLI 模式任务的 `watch` 终态回执与 `status(report_mode: "summar
 需要隔离改动时，可以要求「用工作树新开一个并行会话」。Git 需在 PATH 中，当前检出需已有提交。以 `feature-a` 为例，桥接从当前检出的 HEAD 创建分支 `agy/feature-a-3f8a1b2c`，在主检出的同级目录创建 `MyProject-agy-feature-a-3f8a1b2c`。短 ID 取任务 UUID 去掉短横线后的前 8 位。未提交的改动留在原检出。也可以绑定已有工作树中的 Codex 会话。解绑或放弃任务后，工作树与分支保留，由你自行合并或清理。
 
 验收时，让 Antigravity 调用 `list_tasks` 并传入 `include_worktrees: true`，即可只读查看当前对话已绑定的工作树，以及当前仓库中符合桥接命名的链接工作树，含旧版 UUID 分支。视图会显示未提交改动、基线已知时的领先提交和已提交文件，以及分支提交是否已进入主检出 `HEAD` 的历史。两张文件清单各列最多 20 条，并标明是否截断。
+
+`cleanup_ready` 为 `true` 表示本次可见检查均通过，`false` 表示发现阻塞，`null` 表示无法确认。`cleanup_blockers` 会指出本地改动、忽略文件、未合入提交、锁定、活跃任务或现存绑定等原因。体检只报告忽略项是否存在，省略文件名。占用检查覆盖共用的桥接状态库，无法判断外部进程或手动 App 回合是否仍在使用工作树。由用户决定是否清理。
+
+新建工作树时，`worktree_environment.missing_local_paths` 可提示主检出存在、新检出缺少的常见本地配置或依赖目录。桥接仅检查这些候选项的存在和 Git 跟踪状态，复制和准备环境由用户决定。
 
 ### 日常操作
 

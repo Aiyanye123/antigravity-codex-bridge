@@ -1,6 +1,6 @@
 import core from "../core.cjs";
 import { setTimeout as delay } from "node:timers/promises";
-import { finalMessage, redactAttachmentPaths } from "./receipt.mjs";
+import { finalMessage, outcomePrefixLimit, parseOutcome, redactAttachmentPaths } from "./receipt.mjs";
 import { TurnEvidence, encodeRecoveredEvidence } from "./turn-evidence.mjs";
 
 const { defaultSession, getBinding, markAccepted, recordResult, taskMarker, transaction } = core;
@@ -71,27 +71,47 @@ export function dismissTask(database, owner, id) {
 export function listTasks(database, owner, limit, sessionName = defaultSession) {
   return database.prepare(`
     SELECT id AS task_id, session_name, state, workspace, thread_id, created_at, updated_at,
+      detail IS NOT NULL AS has_detail, substr(report, 1, ${outcomePrefixLimit + 1}) AS report_prefix,
       execution_mode, desktop_fallback, approvals_json, substr(coalesce(detail, report, ''), 1, 240) AS detail
     FROM tasks WHERE owner = ? AND (? IS NULL OR session_name = ?) ORDER BY rowid DESC LIMIT ?
-  `).all(owner, sessionName, sessionName, limit).map(({ approvals_json, desktop_fallback, ...task }) => ({
-    ...task, app_fallback: Boolean(desktop_fallback), approvals: approvals_json ? JSON.parse(approvals_json) : [],
-  }));
+  `).all(owner, sessionName, sessionName, limit).map(({ approvals_json, desktop_fallback, has_detail, report_prefix, ...task }) => {
+    const result = parseOutcome(task.state, report_prefix);
+    return {
+      ...task, ...(result && { outcome: result.outcome }),
+      detail: result && !has_detail ? [...result.summary].slice(0, 240).join("") : task.detail,
+      app_fallback: Boolean(desktop_fallback), approvals: approvals_json ? JSON.parse(approvals_json) : [],
+    };
+  });
 }
 
 export function latestTasksBySession(database, owner) {
   const rows = database.prepare(`
     SELECT task.session_name, task.id AS task_id, task.state, task.updated_at, task.execution_mode,
       task.desktop_fallback, coalesce(json_array_length(task.approvals_json), 0) AS pending_approval_count,
-      substr(task.detail, 1, 160) AS detail, substr(task.report, 1, 320) AS report_head
+      substr(task.detail, 1, 160) AS detail, substr(task.report, 1, ${outcomePrefixLimit + 1}) AS report_prefix
     FROM tasks AS task
     JOIN (SELECT max(rowid) AS rowid FROM tasks WHERE owner = ? GROUP BY session_name) AS latest
       ON latest.rowid = task.rowid
   `).all(owner);
-  return new Map(rows.map(({ session_name, detail, report_head, desktop_fallback, ...task }) => {
-    const text = detail?.trim() || (report_head ?? "").trimStart().replace(/^AGY_SUMMARY_BEGIN[ \t]*\r?\n/, "")
+  return new Map(rows.map(({ session_name, detail, report_prefix, desktop_fallback, ...task }) => {
+    const result = parseOutcome(task.state, report_prefix);
+    const reportHead = result?.summary ?? [...(report_prefix ?? "")].slice(0, 320).join("");
+    const text = detail?.trim() || reportHead.trimStart().replace(/^AGY_SUMMARY_BEGIN[ \t]*\r?\n/, "")
       .split(/\r?\n(?:[ \t]*\r?\n|AGY_SUMMARY_END\b)/, 1)[0].trim();
-    return [session_name, { ...task, app_fallback: Boolean(desktop_fallback), detail: [...text].slice(0, 160).join("") }];
+    return [session_name, { ...task, ...(result && { outcome: result.outcome }),
+      app_fallback: Boolean(desktop_fallback), detail: [...text].slice(0, 160).join("") }];
   }));
+}
+
+export function worktreeOccupancy(database) {
+  return database.prepare(`
+    SELECT 'binding' AS kind, coalesce(binding.workspace, draft.workspace) AS workspace,
+      binding.worktree_path, binding.thread_id
+    FROM bindings AS binding LEFT JOIN tasks AS draft ON draft.id = binding.pending_task_id AND draft.owner = binding.owner
+    UNION ALL
+    SELECT 'task', workspace, NULL, thread_id FROM tasks
+    WHERE writer_pid IS NOT NULL OR state IN (${[...ongoing].map(() => "?").join(", ")})
+  `).all(...ongoing);
 }
 
 export function taskIdsForTurn(database, { owner, thread_id: threadId, turn_id: turnId }) {

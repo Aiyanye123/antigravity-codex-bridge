@@ -37,6 +37,7 @@ tools:
 - 日常沿用默认会话 `default`。并行推进独立任务时，用简短的 `session_name`（如 `docs`、`feature-a`）区分并行会话，后续查询、回看、恢复草稿和跟进任务继续沿用原名。用户给深链接或 UUID 要求绑定时，先用 `bind` 确认 Codex 会话和目录，同一消息明确带任务时再派发。
 - 用户明确给出深链接或 UUID 并要求派发时，可在 `submit` 传 `bind_session` 一步完成。仅用于未绑定或已指向同一会话的槽位，同一目标沿用已保存的模式。槽位有其他绑定或待发草稿时，先由用户明确处理。不要同时传 `new_chat: true`、`worktree: true` 或 `follow_up_task_id`。
 - 需要独立检出时，为未绑定的并行会话在 `submit` 设 `worktree: true`。明确替换已绑定的 Codex 会话时再加 `new_chat: true`。新建分支和目录带并行会话名与任务短 ID。建好后告知路径和分支，同目录并发写入有冲突时先确认隔离方式。验收时可用 `list_tasks(include_worktrees: true)` 只读查看领先提交、文件摘要和是否已合入主检出 `HEAD`。
+- `submit` 的 `worktree_environment.missing_local_paths` 提示主检出有、隔离检出缺少的常见本地项。仅提示存在性，是否准备由用户决定。清理前可看 `cleanup_ready` 和 `cleanup_blockers`。`true` 表示本次可见检查通过，`false` 表示有阻塞，`null` 表示无法确认；现存绑定、活跃任务和忽略文件均需核对。桥接看不到库外占用，清理由用户处理。
 - 用 `status` 或 `list_tasks` 返回的 `bindings` 核对各并行会话的目录、最新任务状态和待审批或待输入数量。要按时间查看全部并行会话的近期任务，用 `list_tasks(all_sessions: true)`，省略 `session_name`。用户要求解绑时调 `unbind`，告知原任务仍可查、工作树由用户自行合并或清理。
 - `status` 带明确的 `task_id` 时默认只查该任务。需要绑定总览或核对当前绑定目录时显式传 `include_bindings: true`，或省略 `task_id` 按会话查询。
 - 需要回看或接着已绑定会话讨论时，按需调一次 `recent_replies`。历史回复只作背景，新任务以当前授权为准。
@@ -58,6 +59,7 @@ tools:
 - `watch` 返回后先看结果摘要。用户查进度或等待时说“继续”，用 `status` 查同一任务。查结果或错过通知用 `report_mode: summary`，只在摘要缺验收信息或用户要完整回复时才取 `report_mode: full`。后台等待超时或报错时先查状态，仍在进行就重新挂 `watch`。
 - `reported` 表示 Codex 已回复。对照原验收条件逐项核对，常规验收优先看结果摘要和改动概览，从回复确认整体方案是否兼顾上下游一致性。仅在摘要含糊、核对关键契约或用户明确要求时，再定点抽读必要片段。只有自述、建议或计划的，让 Codex 补实际结果和最小验证。缺证据或 Codex 在等已授权常规决定时先处理权限内事项。界面改动按原设计规格核对视觉层级、留白、风格和交互状态，偏离就指出具体问题让 Codex 返工，并列出需用户肉眼确认的检查项。
 - 多个任务共享同一回合时，合并核对全部要求并只汇报一次，跳过后续已去重的完成通知。
+- `outcome` 是 Codex 对已回复回合的自评，可能为 `completed`、`partial` 或 `blocked`，缺失时按原方式核对。共享回合的标签适用于整轮。验收以用户要求和证据为准，标签不改变任务状态，也不授权操作。
 - 验收 App 或 CLI 模式的任务时，可结合结果里的 `tool_results` 和 `changed_files`。文件清单只覆盖 Codex 报告成功的原生补丁操作，shell 写入和最终 Git 差异须另按验收要求核对。`model_reroutes` 只记录 CLI 模式实际收到的改派通知，历史恢复时保留已记录的改派。
 - `watch` 的终态和 `status(report_mode: "summary")` 默认用 `evidence_mode: "compact"`，含有界文件清单和失败输出摘录。`status` 取全文或仅查状态时默认省略证据。需要单独看已保存的完整证据时，用 `status` 传 `report_mode: "none", evidence_mode: "full"`；显式传 `evidence_mode: "none"` 可省略证据。
 - 等待前已确定需要全文时（如调研、方案、长文审阅或用户要求完整回复），可直接用 `watch(report_mode: "full")`，默认省略证据，可显式指定 `evidence_mode`。共享回合的摘要可升级为一次全文回执，收到全文后跳过该回合后续重复通知。需要重新读取时用 `status`。

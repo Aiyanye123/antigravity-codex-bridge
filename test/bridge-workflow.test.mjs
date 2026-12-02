@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,9 +12,9 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import core from "../core.cjs";
-import { receiptInstruction } from "../src/receipt.mjs";
+import { outcomePrefixLimit, receiptInstruction } from "../src/receipt.mjs";
 import { bindingStatus, dismissTask, listTasks, readWithRetry, refreshTask } from "../src/task-state.mjs";
-import { planWorktree } from "../src/worktree.mjs";
+import { planWorktree, worktreeOverview } from "../src/worktree.mjs";
 
 const root = core.workspacePath(fileURLToPath(new URL("../", import.meta.url)));
 const scratchRoot = core.workspacePath(tmpdir());
@@ -1386,7 +1386,7 @@ test("packaged MCP recovers terminal evidence from App and disconnected CLI hist
   } finally { await client.close(); }
 });
 
-test("packaged MCP creates named worktrees and reports read-only acceptance details", async () => {
+test("packaged MCP creates named worktrees and reports read-only acceptance details", async t => {
   const workspace = path.join(scratch, process.platform === "win32" ? "worktree-project" : "worktree-project ");
   const statePath = path.join(scratch, "worktree.sqlite");
   mkdirSync(workspace);
@@ -1396,7 +1396,8 @@ test("packaged MCP creates named worktrees and reports read-only acceptance deta
   }).trim();
   git(workspace, "init", "-b", "main");
   writeFileSync(path.join(workspace, "tracked.txt"), "tracked");
-  git(workspace, "add", "--", "tracked.txt");
+  writeFileSync(path.join(workspace, ".gitignore"), ".env.local\nignored-*\n");
+  git(workspace, "add", "--", "tracked.txt", ".gitignore");
   function fixtureCommit(directory, message, parent) {
     const tree = git(directory, "write-tree");
     const commit = git(directory, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
@@ -1414,9 +1415,24 @@ test("packaged MCP creates named worktrees and reports read-only acceptance deta
   const legacyBranch = `agy/${randomUUID()}`;
   const legacyPath = path.join(scratch, "legacy-worktree");
   git(workspace, "worktree", "add", "-b", legacyBranch, "--", legacyPath, base);
+  const envFile = path.join(workspace, ".env.local");
+  writeFileSync(envFile, "private environment contents");
+  mkdirSync(path.join(workspace, "node_modules"));
+  writeFileSync(path.join(workspace, "node_modules", "dependency.js"), "local dependency");
+  const hook = path.join(workspace, ".git", "hooks", "post-checkout");
+  writeFileSync(hook, "#!/bin/sh\nprintf ran > setup-ran\n", { mode: 0o755 });
   const threadId = randomUUID();
   const program = `
     const core = require("./core.cjs");
+    const fs = require("node:fs");
+    for (const method of ["readFileSync", "openSync"]) {
+      const original = fs[method];
+      fs[method] = function(file, ...args) {
+        if (file === ${JSON.stringify(envFile)}) throw new Error("read local environment content");
+        return original.call(this, file, ...args);
+      };
+    }
+    require("node:module").syncBuiltinESMExports();
     const workspace = ${JSON.stringify(workspace)};
     let draftWorkspace;
     core.startDesktop = async uri => { draftWorkspace = new URL(uri).searchParams.get("path"); };
@@ -1446,6 +1462,8 @@ test("packaged MCP creates named worktrees and reports read-only acceptance deta
     assert.equal(git(draft.worktree.path, "branch", "--show-current"), draft.worktree.branch);
     assert.equal(readFileSync(path.join(draft.worktree.path, "tracked.txt"), "utf8"), "tracked");
     assert.equal(readFileSync(path.join(workspace, "tracked.txt"), "utf8"), "uncommitted");
+    assert.deepEqual(draft.worktree_environment, { missing_local_paths: [".env.local", "node_modules"] });
+    for (const file of [".env.local", "node_modules", "setup-ran"]) assert.equal(existsSync(path.join(draft.worktree.path, file)), false);
     const bound = await call("bind", { session: threadId, session_name });
     assert.equal(bound.workspace, draft.worktree.path);
     assert.deepEqual(bound.worktree, draft.worktree);
@@ -1453,16 +1471,65 @@ test("packaged MCP creates named worktrees and reports read-only acceptance deta
     git(draft.worktree.path, "add", "--", "committed.txt");
     const tip = fixtureCommit(draft.worktree.path, "feature change", base);
     writeFileSync(path.join(draft.worktree.path, "draft.txt"), "local work");
+    writeFileSync(path.join(draft.worktree.path, "tracked.txt"), "local tracked change");
+    writeFileSync(path.join(draft.worktree.path, "ignored-sensitive-name.txt"), "private worktree contents");
+    for (let n = 0; n < 21; n++) writeFileSync(path.join(draft.worktree.path, `untracked-${n}`), "local work");
     assert.equal((await call("list_tasks", { session_name })).worktrees, undefined);
     const overview = await call("list_tasks", { include_worktrees: true });
     const feature = overview.worktrees.find(tree => tree.session_name === session_name);
-    assert.deepEqual(feature, { ...draft.worktree, session_name, exists: true, ahead_commits: 1,
-      dirty_count: 1, dirty_files: [{ status: "??", path: "draft.txt" }], dirty_files_truncated: false,
-      committed_files: ["committed.txt"], committed_files_truncated: false, merged_into_head: false });
+    for (const [field, value] of Object.entries({ ...draft.worktree, session_name, exists: true, ahead_commits: 1,
+      dirty_count: 23, dirty_files_truncated: true, tracked_change_count: 1, untracked_count: 22, has_ignored_files: true,
+      committed_files: ["committed.txt"], committed_files_truncated: false, merged_into_head: false,
+      cleanup_ready: false, active_task_count: 1, binding_count: 1 })) assert.deepEqual(feature[field], value, field);
+    assert.equal(feature.dirty_files.length, 20);
+    assert.deepEqual(feature.cleanup_blockers, ["tracked_changes", "untracked_files", "ignored_files", "unmerged_commits", "active_tasks", "bindings"]);
+    assert.doesNotMatch(JSON.stringify(overview), /ignored-sensitive-name|private worktree contents/);
     const legacy = overview.worktrees.find(tree => tree.branch === legacyBranch);
     assert.equal(legacy.session_name, null);
     assert.equal(legacy.ahead_commits, null);
     assert.equal(legacy.merged_into_head, true);
+    assert.equal(legacy.cleanup_ready, true);
+    assert.deepEqual(legacy.cleanup_blockers, []);
+    const legacyStatus = async () => (await call("list_tasks", { include_worktrees: true })).worktrees.find(tree => tree.branch === legacyBranch);
+    git(workspace, "worktree", "lock", "--reason", "fixture lock", legacyPath);
+    const locked = await legacyStatus();
+    assert.equal(locked.cleanup_ready, false);
+    assert.equal(locked.locked, true);
+    assert.deepEqual(locked.cleanup_blockers, ["locked"]);
+    git(workspace, "worktree", "unlock", legacyPath);
+
+    const subdir = path.join(legacyPath, "subdir");
+    mkdirSync(subdir);
+    const currentTree = (await worktreeOverview(subdir, [], () => [])).worktrees.find(tree => tree.branch === legacyBranch);
+    assert.equal(currentTree.cleanup_ready, false);
+    assert.deepEqual(currentTree.cleanup_blockers, ["current_workspace"]);
+    const otherThread = randomUUID();
+    const tasks = core.openDatabase(statePath);
+    t.after(() => tasks.close());
+    const foreignTask = insertTask(tasks, "waiting_approval", "foreign-owner", otherThread);
+    const staleTask = insertTask(tasks, "running");
+    tasks.prepare("UPDATE tasks SET workspace = ?, writer_pid = ? WHERE id = ?").run(workspace, null, foreignTask);
+    tasks.prepare("UPDATE tasks SET workspace = ?, writer_pid = ? WHERE id = ?").run(subdir, 2147483647, staleTask);
+    core.saveBinding(tasks, "foreign-owner", "private-session", otherThread, null, subdir, null);
+    const occupied = await call("list_tasks", { include_worktrees: true });
+    const occupiedTree = occupied.worktrees.find(tree => tree.branch === legacyBranch);
+    assert.equal(occupiedTree.cleanup_ready, false);
+    assert.deepEqual(occupiedTree.cleanup_blockers, ["active_tasks", "bindings"]);
+    assert.equal(occupiedTree.active_task_count, 2);
+    assert.equal(occupiedTree.binding_count, 1);
+    for (const value of [foreignTask, "foreign-owner", "private-session"]) assert.ok(!JSON.stringify(occupied).includes(value));
+    assert.equal(tasks.prepare("SELECT writer_pid FROM tasks WHERE id = ?").get(staleTask).writer_pid, 2147483647);
+    tasks.prepare("UPDATE tasks SET state = 'dismissed', writer_pid = NULL WHERE id IN (?, ?)").run(foreignTask, staleTask);
+    tasks.prepare("DELETE FROM bindings WHERE owner = 'foreign-owner'").run();
+
+    const gitFile = path.join(legacyPath, ".git");
+    const savedPointer = path.join(scratch, "legacy-git-pointer");
+    renameSync(gitFile, savedPointer);
+    let unavailable;
+    try { unavailable = await legacyStatus(); }
+    finally { renameSync(savedPointer, gitFile); }
+    assert.equal(unavailable.cleanup_ready, null);
+    assert.ok(unavailable.cleanup_blockers.includes("git_unconfirmed"));
     git(workspace, "update-ref", "HEAD", tip, base);
     const after = await call("list_tasks", { include_worktrees: true });
     assert.equal(after.worktrees.find(tree => tree.session_name === session_name).merged_into_head, true);
@@ -1478,13 +1545,36 @@ test("MCP status and watch keep summaries compact and recent replies stay inside
   const otherThread = randomUUID();
   const summary = "已完成设置更新。\n验证通过。\n待用户确认：无。";
   const markedPrompt = `[AGY Codex task: ${randomUUID()}]\n\nOriginal question${receiptInstruction}`.replaceAll("\n", "\r\n");
-  const legacyPrompt = markedPrompt.replace("Bridge result summary", "Bridge receipt");
-  const report = `AGY_SUMMARY_BEGIN\n${summary}\nAGY_SUMMARY_END\n${"details ".repeat(300)}`;
+  const priorPrompt = markedPrompt.replace(/\r\nBlock line 1:.*$/, "");
+  const legacyPrompt = priorPrompt.replace("Bridge result summary", "Bridge receipt");
+  const withSummary = text => `AGY_SUMMARY_BEGIN\n${text}\nAGY_SUMMARY_END\n${"details ".repeat(300)}`;
+  const report = withSummary(`Outcome: completed\n${summary}`);
   const oldReport = `结果 ${"old ".repeat(600)} 末尾验证`;
   const task = insertTask(db, "reported", "task-owner", thread);
   const legacy = insertTask(db, "reported", "task-owner", thread);
-  db.prepare("UPDATE tasks SET report=? WHERE id=?").run(report, task);
-  db.prepare("UPDATE tasks SET report=? WHERE id=?").run(oldReport, legacy);
+  db.prepare("UPDATE tasks SET report = ?, session_name = 'legacy' WHERE id = ?").run(oldReport, legacy);
+  const header = "AGY_SUMMARY_BEGIN\nOutcome: completed\n";
+  const end = "\nAGY_SUMMARY_END";
+  const caseReports = [
+    ["completed", report, "completed", task],
+    ["partial", withSummary(`Outcome: partial\n${"🌱".repeat(1500)}`), "partial"],
+    ["blocked", ("Report\n" + withSummary("Outcome: blocked\nMissing input.")).replaceAll("\n", "\r\n"), "blocked"],
+    ["absent", withSummary(summary)],
+    ["invalid", withSummary("Outcome: success\nUnknown enum.")],
+    ["incomplete", "AGY_SUMMARY_BEGIN\nOutcome: completed\nNo end marker."],
+    ["truncated", withSummary(`Outcome: completed\n${"🌱".repeat(outcomePrefixLimit)}`)],
+    ["truncated-line", header + "x".repeat(outcomePrefixLimit - header.length - end.length) + end + "_extra"],
+    ["failed", report, undefined, undefined, "failed"],
+  ];
+  for (const entry of caseReports) {
+    const [name, answer, , existing, state = "reported"] = entry;
+    const session = existing ? "default" : name;
+    const id = existing ?? insertTask(db, state, "task-owner", thread);
+    // The binding overview selects the most recent task in each slot.
+    db.prepare("UPDATE tasks SET session_name = ?, report = ? WHERE id = ?").run(session, answer, id);
+    core.saveBinding(db, "task-owner", session, thread, null, scratch, null);
+    entry[3] = id;
+  }
   core.saveBinding(db, "history-owner", "default", thread, null, null, null);
   core.saveBinding(db, "other-owner", "default", otherThread, null, null, null);
   db.close();
@@ -1503,6 +1593,8 @@ test("MCP status and watch keep summaries compact and recent replies stay inside
           {type:"agentMessage",phase:"final_answer",text:${JSON.stringify(report)}}]},
         { id:"at-limit", status:"completed", items:[{type:"userMessage",content:[{type:"text",text:${JSON.stringify(legacyPrompt)}}]},
           {type:"agentMessage",phase:"final_answer",text:"x".repeat(1200)}]},
+        { id:"prior", status:"completed", items:[{type:"userMessage",content:[{type:"text",text:${JSON.stringify(priorPrompt)}}]},
+          {type:"agentMessage",phase:"final_answer",text:"Prior format"}]},
       ] };
     } };
     process.argv = ["node", "mcp", process.cwd(), ${JSON.stringify(statePath)}, "unused"];
@@ -1519,6 +1611,21 @@ test("MCP status and watch keep summaries compact and recent replies stay inside
     return JSON.parse(response.content[0].text);
   };
   try {
+    const listing = await call("list_tasks", { all_sessions: true });
+    for (const [name, answer, outcome, id] of caseReports) {
+      const session_name = name === "completed" ? "default" : name;
+      const views = [
+        await call("watch", { task_id: id }),
+        await call("status", { task_id: id, session_name, report_mode: "summary" }),
+        listing.tasks.find(row => row.task_id === id),
+        listing.bindings.find(row => row.session_name === session_name).latest_task,
+      ];
+      for (const view of views) assert.equal(view.outcome, outcome, name);
+      if (outcome) {
+        assert.ok(views.every(view => !/Outcome:/.test(view.report ?? view.detail ?? "")), name);
+        assert.equal((await call("status", { task_id: id, session_name, report_mode: "full" })).report, answer);
+      }
+    }
     const status = await call("status", { task_id: task });
     assert.equal(status.has_report, true);
     assert.equal(status.report, undefined);
@@ -1544,6 +1651,7 @@ test("MCP status and watch keep summaries compact and recent replies stay inside
     assert.equal(history.replies[2].user, "Original question");
     assert.equal(history.replies[2].reply.length, 1200);
     assert.equal(history.replies[2].reply_truncated, false);
+    assert.equal((await call("recent_replies", { limit: 4 }, "history-owner")).replies[3].user, "Original question");
     assert.equal((await call("recent_replies", { limit: 1 }, "history-owner")).replies.length, 1);
     assert.deepEqual((await call("recent_replies", {}, "other-owner")).replies, []);
     assert.equal((await invoke("recent_replies", {}, "unbound")).isError, true);
@@ -1566,7 +1674,7 @@ test("MCP watches share one terminal receipt per owner and turn while manual sta
   db.close();
 
   const summary = "Shared work is complete.";
-  const report = `AGY_SUMMARY_BEGIN\n${summary}\nAGY_SUMMARY_END\nDetails for all prompts.`;
+  const report = `AGY_SUMMARY_BEGIN\nOutcome: completed\n${summary}\nAGY_SUMMARY_END\nDetails for all prompts.`;
   function turn(id, tasks, reportText) {
     const prompts = tasks.map(task => ({ id: task, type: "userMessage", content: [{ type: "text", text: `[AGY Codex task: ${task}]\n\nwork` }] }));
     const command = { id: "command", type: "commandExecution", status: "completed", command: "git status", exitCode: 0, aggregatedOutput: "clean" };
@@ -1621,6 +1729,7 @@ test("MCP watches share one terminal receipt per owner and turn while manual sta
     assert.deepEqual(first.tool_results, [{ command: "git status", status: "completed", exit_code: 0 }]);
     for (const result of results) {
       assert.equal(result.state, "reported");
+      assert.equal(result.outcome, "completed");
       assert.deepEqual(result.shared_turn_task_ids, sharedIds);
     }
     for (const result of results.filter(result => result !== first)) {

@@ -122,6 +122,8 @@ In App and CLI modes, the final `watch` result and `status(report_mode: "summary
 
 When you already know you need the full reply, use `watch(report_mode: "full")`. It omits evidence by default and accepts an explicit `evidence_mode`. If tasks share a Codex turn, the bridge can deliver one full reply after a summary. After the full reply, subsequent waits on that shared turn omit the duplicate report. `status` can still reread it on demand.
 
+For a reported turn, `watch`, `status`, `list_tasks`, and the latest task in each binding can show an optional `outcome`. Codex uses `completed` for delivered work, `partial` when work or verification remains, and `blocked` when a missing prerequisite prevents the main delivery. It describes the whole turn and does not change the task state. Summaries omit the recognized tag line. Full replies keep it.
+
 ### Run tasks in parallel
 
 Keep using the default session for everyday work. To work in parallel, ask Antigravity to use separate sessions such as `docs` and `feature-a`. Name the same session when reopening its draft or following up. The `bindings` overview shows each binding's Codex chat, working directory, latest task state, and number of pending approvals or questions. To see recent tasks across sessions in one list, ask Antigravity to use `list_tasks` with `all_sessions: true` and omit `session_name`.
@@ -131,6 +133,10 @@ Keep using the default session for everyday work. To work in parallel, ask Antig
 To isolate changes, ask for a new session in a Git worktree. Git must be on PATH and the current checkout must have a commit. For session `feature-a`, the bridge creates a sibling directory such as `MyProject-agy-feature-a-3f8a1b2c` on branch `agy/feature-a-3f8a1b2c`, starting from the current checkout's HEAD. The suffix uses the first eight characters of the task UUID without hyphens. Uncommitted files stay in the current checkout. You can also bind a chat that already uses a worktree. Unbinding or dismissing a task leaves the worktree and branch on disk for you to merge or clean up.
 
 For acceptance, ask Antigravity to use `list_tasks` with `include_worktrees: true`. This read-only view lists worktrees bound to the current conversation and bridge-named linked worktrees in the current repository, including legacy UUID names. It shows commit counts and file changes when the baseline is known, uncommitted changes, and whether the branch tip is an ancestor of the main checkout's HEAD. File lists show up to 20 entries each, with a truncation flag.
+
+`cleanup_ready` is `true` when all visible checks pass, `false` when a blocker is found, or `null` when readiness cannot be established. `cleanup_blockers` includes conditions such as local changes, ignored files, unmerged commits, locks, active tasks, and any remaining binding. Ignored filenames are omitted from the check. Occupancy covers the shared bridge database and cannot see external processes or manual App activity. You decide whether to clean up the worktree.
+
+When a worktree is created, `worktree_environment.missing_local_paths` can list common local files or dependency directories present in the main checkout and absent in the new one. The bridge checks only presence and Git tracking for those candidates. It leaves copying and setup to you.
 
 ### Everyday commands
 

@@ -7,10 +7,10 @@ import { z } from "zod";
 import core from "../core.cjs";
 import {
   assertNoDirectWriter, bindingStatus, clearExpiredReports, dismissTask, dispatchLeaseMs, latestTasksBySession, listTasks, ongoing,
-  refreshTask, releaseAbandonedWriter, taskIdsForTurn, validateFollowUp, waitingForUser,
+  refreshTask, releaseAbandonedWriter, taskIdsForTurn, validateFollowUp, waitingForUser, worktreeOccupancy,
 } from "./task-state.mjs";
-import { excerpt, receiptInstruction, recentReplies, reportFields } from "./receipt.mjs";
-import { addWorktree, inspectWorktree, planWorktree, worktreeOverview } from "./worktree.mjs";
+import { excerpt, parseOutcome, receiptInstruction, recentReplies, reportFields } from "./receipt.mjs";
+import { addWorktree, inspectWorktree, planWorktree, worktreeEnvironment, worktreeOverview } from "./worktree.mjs";
 import { DirectRun, threadHasActiveWriter } from "./direct-run.mjs";
 import { listCodexModels, listCodexThreads, validateModelOverrides } from "./codex-discovery.mjs";
 import { validateImagePaths } from "./image-input.mjs";
@@ -70,10 +70,12 @@ function taskInSession(owner, id, sessionName) {
   return task;
 }
 
-async function bindingOverview(owner) {
-  const writers = database.prepare("SELECT id, writer_pid, state, detail FROM tasks WHERE owner = ? AND writer_pid IS NOT NULL")
-    .all(owner);
-  for (const writer of writers) releaseAbandonedWriter(database, writer);
+async function bindingOverview(owner, reconcileWriters = true) {
+  if (reconcileWriters) {
+    const writers = database.prepare("SELECT id, writer_pid, state, detail FROM tasks WHERE owner = ? AND writer_pid IS NOT NULL")
+      .all(owner);
+    for (const writer of writers) releaseAbandonedWriter(database, writer);
+  }
   const rows = database.prepare("SELECT * FROM bindings WHERE owner = ? ORDER BY session_name").all(owner);
   const latestTasks = latestTasksBySession(database, owner);
   return Promise.all(rows.map(async row => {
@@ -109,11 +111,13 @@ function reportStatus(task, watchState, extra = {}, {
 } = {}) {
   const binding = getBinding(database, task.owner, task.session_name);
   const worktree = binding?.workspace && sameWorkspace(binding.workspace, task.workspace) ? bindingWorktree(binding) : null;
+  const outcome = parseOutcome(task.state, task.report);
   const render = reportMode === "none" && evidenceMode === "none" ? reply : textReply;
   return render({
     task_id: task.id,
     session_name: task.session_name,
     state: task.state,
+    ...(outcome && { outcome: outcome.outcome }),
     workspace: task.workspace,
     thread_id: task.thread_id,
     thread_url: task.thread_id ? `codex://threads/${task.thread_id}` : null,
@@ -124,7 +128,7 @@ function reportStatus(task, watchState, extra = {}, {
     approvals: task.approvals_json ? JSON.parse(task.approvals_json) : [],
     ...evidenceFields(task.tool_results_json, evidenceMode),
     ...(turnTaskIds.length > 1 && { shared_turn_task_ids: turnTaskIds }),
-    ...reportFields(task.report, reportMode),
+    ...reportFields(task.report, reportMode, outcome?.summary),
     ...(task.state === "reported" && task.report === null && {
       report_note: "任务已完成。本地保存的完整回复已不可用。桥接会自动清理超过 30 天的完整回复。",
     }),
@@ -543,11 +547,13 @@ server.registerTool("submit", {
   }
   let state = threadId ? "queued" : "awaiting_send";
   let detail = threadId ? "已入队，等待 Codex App 领取。" : "请在 Codex App 审核预填任务并点发送。";
+  let environment = {};
   activeDispatches.add(task.id);
   try {
     if (worktree) {
       try {
         await addWorktree(worktree);
+        environment = await worktreeEnvironment(worktree);
         if (getBinding(database, owner, sessionName)?.pending_task_id !== task.id) {
           throw new Error("并行会话在创建工作树期间已变更，未派发任务。");
         }
@@ -559,7 +565,7 @@ server.registerTool("submit", {
     }
     if (stopping) {
       failBeforeDispatch(owner, sessionName, task, "桥接正在关闭，未派发任务。");
-      return reportStatus(taskById(owner, task.id), null, { new_task_dispatched: false, ...(worktree && { worktree }) });
+      return reportStatus(taskById(owner, task.id), null, { new_task_dispatched: false, ...(worktree && { worktree }), ...environment });
     }
     if (mode === "cli") {
       const launch = launchDirect(owner, sessionName, task, target, { sandbox, approvalPolicy, model, effort, imagePaths, hasDirectOverrides });
@@ -567,7 +573,7 @@ server.registerTool("submit", {
       let result;
       try { result = await launch; }
       finally { directLaunches.delete(launch); }
-      if (result !== "fallback") return reportStatus(taskById(owner, task.id));
+      if (result !== "fallback") return reportStatus(taskById(owner, task.id), null, environment);
       detail = appTakeover;
     }
     if (threadId) await queueTask(codex, actualWorkspace, threadId, task.message);
@@ -579,7 +585,7 @@ server.registerTool("submit", {
       failBeforeDispatch(owner, sessionName, task, failure);
       taskChanges.emit(task.id);
       return reportStatus(taskById(owner, task.id), null, {
-        new_task_dispatched: false, ...(worktree && { worktree, worktree_note: worktreeNotice(worktree) }),
+        new_task_dispatched: false, ...(worktree && { worktree, worktree_note: worktreeNotice(worktree) }), ...environment,
       });
     }
     state = "dispatch_unknown";
@@ -597,7 +603,7 @@ server.registerTool("submit", {
     WHERE id = ? AND state IN ('dispatching', 'dispatch_unknown')
   `).run(state, detail, task.id);
   taskChanges.emit(task.id);
-  return reportStatus(taskById(owner, task.id));
+  return reportStatus(taskById(owner, task.id), null, environment);
 });
 
 function directProgress(task) {
@@ -655,7 +661,7 @@ server.registerTool("status", {
 });
 
 server.registerTool("list_tasks", {
-  description: "列出近期任务及各绑定的最新任务概览。all_sessions=true 汇总所有并行会话，include_worktrees=true 只读查看工作树验收信息。",
+  description: "列出近期任务及各绑定的最新任务概览。all_sessions=true 汇总所有并行会话，include_worktrees=true 只读查看工作树验收和清理体检。",
   inputSchema: {
     limit: z.number().int().min(1).max(100).default(10),
     session_name: sessionNameParam,
@@ -665,9 +671,9 @@ server.registerTool("list_tasks", {
 }, async ({ limit, session_name: sessionName, all_sessions: allSessions = false, include_worktrees: includeWorktrees = false }, context) => {
   const owner = conversationOwner(context);
   if (allSessions && sessionName !== undefined) throw new Error("all_sessions: true 与 session_name 互斥，请只指定其中一个。");
-  const bindings = await bindingOverview(owner);
+  const bindings = await bindingOverview(owner, !includeWorktrees);
   const tasks = listTasks(database, owner, limit, allSessions ? null : sessionName);
-  const worktrees = includeWorktrees ? await worktreeOverview(workspace, bindings) : {};
+  const worktrees = includeWorktrees ? await worktreeOverview(workspace, bindings, () => worktreeOccupancy(database)) : {};
   return reply({ tasks, bindings, ...worktrees });
 });
 
