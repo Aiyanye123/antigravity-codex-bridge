@@ -48,6 +48,7 @@ tools:
 ## 派发任务与验收
 
 - 用 `submit` 派发任务并记下任务 ID。任务进入等待或执行状态后，立即调用 `watch` 在后台等结果，不要空轮询。新会话和新绑定遵循桥接默认模式，已有绑定沿用保存的模式。用户指定模式时传对应的 `execution_mode`。Codex App 模式（`app`）为新会话打开 App 草稿，为已有会话使用 App 队列。Codex CLI 模式（`cli`）通过 CLI 启动回合。仅在 `awaiting_send` 时提醒用户到 Codex App 点发送。
+- `submit` 或 `resume_draft` 返回 `draft_spec_file` 时，App 草稿用预览和文件路径指向完整任务。提醒用户保留任务标记和文件引用。若 App 沙箱阻止读取状态目录，按用户决定授权读取该文件，或处理原草稿后改用 CLI 模式。
 - 若 `app_fallback` 为真，告知用户该会话正被其他进程占用，任务已自动转入 App 队列并沿用原会话设置。含沙箱、审批策略、模型、推理强度或图片附件的 CLI 模式任务遇到会话被占用时，说明任务未加入队列。改用 App 队列前须让用户确认可省去这些选项和附件。
 - CLI 模式默认沿用本机 Codex 配置，只在用户要求时传 `sandbox` 或 `approval_policy`。App 模式沿用 App 会话设置。需要中途调整 CLI 回合时，用原任务 ID 调 `steer` 或 `interrupt`，中断以返回的终态为准。
 - 需要判断正在运行的 CLI 任务是否该中途调整或中断时，用 `status` 加 `include_progress: true` 查看简短计划和当前操作，参考 `can_steer` 与 `can_interrupt`。快照不可用时以任务状态为准，继续用 `watch` 等待。

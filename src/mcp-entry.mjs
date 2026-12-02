@@ -12,6 +12,7 @@ import {
 } from "./task-state.mjs";
 import { excerpt, parseOutcome, receiptInstruction, recentReplies, reportFields } from "./receipt.mjs";
 import { exportReport } from "./report-files.mjs";
+import { decodeDraftSpec, draftUriLimit, encodeDraftSpec, materializeDraftSpec } from "./draft-specs.mjs";
 import { addWorktree, inspectWorktree, planWorktree, worktreeEnvironment, worktreeOverview } from "./worktree.mjs";
 import { DirectRun, threadHasActiveWriter } from "./direct-run.mjs";
 import { listCodexModels, listCodexThreads, validateModelOverrides } from "./codex-discovery.mjs";
@@ -223,6 +224,15 @@ function draftUri(directory, message) {
   return `codex://threads/new?${new URLSearchParams({ path: directory, prompt: message })}`;
 }
 
+function prepareAppDraft(task) {
+  if (!task.draft_prompt) throw new Error("原草稿已不可用，请查看原任务。");
+  const spec = decodeDraftSpec(task.draft_prompt);
+  if (spec) return materializeDraftSpec(database, stateRoot, task, spec, draftUri);
+  const uri = draftUri(task.workspace, task.draft_prompt);
+  if (uri.length > draftUriLimit) throw new Error("原草稿链接超过 8000 字符，请核对原任务。");
+  return { uri };
+}
+
 function assertBindSlot(binding, threadId) {
   if (binding?.pending_task_id) {
     throw new Error("目标并行会话已有待处理的首个任务。请先查询、恢复或明确放弃原任务，再绑定派发。");
@@ -257,26 +267,23 @@ function createTask(id, owner, sessionName, prompt, target, explicitNewChat, pen
         (!explicitNewChat || binding.pending_task_id !== pendingTaskId || pending.state === "dispatching")) return { pending };
     }
     const newChat = !target.threadId;
-    let message = markedPrompt + receiptInstruction;
-    let uri = newChat && target.mode === "app" ? draftUri(target.directory, message) : null;
-    if (uri?.length > 8000) {
-      // Keep drafts that fit without the receipt instruction compatible with the App URI limit.
-      message = markedPrompt;
-      uri = draftUri(target.directory, message);
-      if (uri.length > 8000) throw new Error("首个任务超过 App 草稿链接的长度上限。请缩短任务说明，把长材料留在工作目录并引用文件。");
+    const message = markedPrompt + receiptInstruction;
+    let savedDraft = null;
+    if (newChat && target.mode === "app") {
+      savedDraft = draftUri(target.directory, message).length > draftUriLimit ? encodeDraftSpec(prompt) : message;
     }
     database.prepare(`
       INSERT INTO tasks (id, owner, session_name, workspace, thread_id, state, dispatch_deadline, draft_prompt,
         execution_mode, writer_pid)
       VALUES (?, ?, ?, ?, ?, 'dispatching', ?, ?, ?, ?)
     `).run(id, owner, sessionName, target.directory, target.threadId, Date.now() + dispatchLeaseMs,
-      uri ? message : null, target.mode, target.mode === "cli" ? process.pid : null);
+      savedDraft, target.mode, target.mode === "cli" ? process.pid : null);
     if (newChat) {
       saveBinding(database, owner, sessionName, null, id, target.directory, target.worktree, target.mode);
     } else if (target.requestedMode === "app") {
       setBindingMode(owner, sessionName, target.threadId, "app");
     }
-    return { id, message, uri, previousBinding: binding };
+    return { id, message, previousBinding: binding };
   });
 }
 
@@ -569,6 +576,7 @@ server.registerTool("submit", {
   let state = threadId ? "queued" : "awaiting_send";
   let detail = threadId ? "已入队，等待 Codex App 领取。" : "请在 Codex App 审核预填任务并点发送。";
   let environment = {};
+  let draftSpec = {};
   activeDispatches.add(task.id);
   try {
     if (worktree) {
@@ -598,7 +606,12 @@ server.registerTool("submit", {
       detail = appTakeover;
     }
     if (threadId) await queueTask(codex, actualWorkspace, threadId, task.message);
-    else await startDesktop(task.uri);
+    else {
+      if (getBinding(database, owner, sessionName)?.pending_task_id !== task.id) throw new Error("并行会话已变更，未打开 App 草稿。");
+      const { uri, ...fields } = prepareAppDraft(taskById(owner, task.id));
+      draftSpec = fields;
+      await startDesktop(uri);
+    }
   } catch (error) {
     const queueDidNotStart = bindThreadId && error.syscall === `spawn ${codex}`;
     if (queueDidNotStart || (!threadId && error.code !== "APP_OPEN_UNCONFIRMED")) {
@@ -606,7 +619,7 @@ server.registerTool("submit", {
       failBeforeDispatch(owner, sessionName, task, failure);
       taskChanges.emit(task.id);
       return reportStatus(taskById(owner, task.id), null, {
-        new_task_dispatched: false, ...(worktree && { worktree, worktree_note: worktreeNotice(worktree) }), ...environment,
+        new_task_dispatched: false, ...(worktree && { worktree, worktree_note: worktreeNotice(worktree) }), ...environment, ...draftSpec,
       });
     }
     state = "dispatch_unknown";
@@ -624,7 +637,7 @@ server.registerTool("submit", {
     WHERE id = ? AND state IN ('dispatching', 'dispatch_unknown')
   `).run(state, detail, task.id);
   taskChanges.emit(task.id);
-  return reportStatus(taskById(owner, task.id), null, environment);
+  return reportStatus(taskById(owner, task.id), null, { ...environment, ...draftSpec });
 });
 
 function directProgress(task) {
@@ -751,9 +764,10 @@ server.registerTool("resume_draft", {
   }
   if (task.detail?.includes("无法唯一匹配")) throw new Error(task.detail);
   if (!task.draft_prompt) throw new Error("旧版草稿没有保存正文。请在 App 发送原草稿，或放弃后重新派发任务。");
+  const { uri, ...draftSpec } = prepareAppDraft(task);
   let state = "awaiting_send";
   let detail = "已重新打开原草稿，请只在一个窗口点击发送。";
-  try { await startDesktop(draftUri(task.workspace, task.draft_prompt)); }
+  try { await startDesktop(uri); }
   catch (error) {
     if (error.code !== "APP_OPEN_UNCONFIRMED") throw error;
     state = "dispatch_unknown";
@@ -763,7 +777,7 @@ server.registerTool("resume_draft", {
     UPDATE tasks SET state = ?, detail = ? WHERE id = ? AND state IN ('awaiting_send','dispatch_unknown')
       AND thread_id IS NULL AND draft_prompt IS NOT NULL
   `).run(state, detail, id);
-  return reportStatus(taskById(owner, id), null, { new_task_dispatched: false });
+  return reportStatus(taskById(owner, id), null, { new_task_dispatched: false, ...draftSpec });
 });
 
 function connectedDirectRun(task) {

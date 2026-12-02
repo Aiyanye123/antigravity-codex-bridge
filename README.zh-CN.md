@@ -94,6 +94,10 @@ agy --agent agydex
 
 Codex App 模式（`app`）会打开预填的 App 草稿。确认内容后保留任务标记，再点**发送**。Codex CLI 模式（`cli`）由 CLI 直接启动回合。
 
+新建 App 草稿的编码后链接超过 8,000 字符时，桥接把完整任务正文保存到状态库同级的 `draft-specs/`。输入框保留任务标记、简短预览、规格文件路径和完整回执指令。`submit` 和 `resume_draft` 通过 `draft_spec_file` 返回路径。恢复待发草稿时复用原文件，缺失时从保存的正文重建。启动时仅清理 Codex 已确认终结且超过 30 天的规格文件，待发、投递未确认、已放弃跟踪及无对应任务的文件继续保留。
+
+规格文件可能位于会话工作区外，跨目录读取依赖 Codex App 的权限。严格工作区沙箱阻止读取时，可按当前权限策略授权读取该文件，或处理原草稿后改用直接传入任务正文的 CLI 模式。
+
 ### 绑定已有 Codex 会话
 
 在 Codex App 打开目标会话，macOS 按 `⌘` + `⌥` + `L`，Windows 和 Linux 按 `Ctrl` + `Alt` + `L` 复制会话链接，再贴到 Antigravity。仅用 CLI 时，可以直接提供已保存会话的完整 UUID。 [Codex App 快捷键](https://learn.chatgpt.com/docs/reference/commands#keyboard-shortcuts)

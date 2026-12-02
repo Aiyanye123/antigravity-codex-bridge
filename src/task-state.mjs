@@ -2,6 +2,7 @@ import core from "../core.cjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { finalMessage, outcomePrefixLimit, parseOutcome, redactAttachmentPaths } from "./receipt.mjs";
 import { clearExpiredReportFiles } from "./report-files.mjs";
+import { clearExpiredDraftSpecs } from "./draft-specs.mjs";
 import { TurnEvidence, encodeRecoveredEvidence } from "./turn-evidence.mjs";
 
 const { defaultSession, getBinding, markAccepted, recordResult, taskMarker, transaction } = core;
@@ -49,7 +50,10 @@ export function clearExpiredReports(database, stateRoot) {
     WHERE (report IS NOT NULL OR tool_results_json IS NOT NULL) AND state NOT IN (${nonterminal.map(() => "?").join(", ")})
       AND julianday(coalesce(updated_at, created_at)) < julianday('now', '-30 days')
   `).run(...nonterminal);
-  if (stateRoot) clearExpiredReportFiles(database, stateRoot, ongoing);
+  if (stateRoot) {
+    clearExpiredReportFiles(database, stateRoot, ongoing);
+    clearExpiredDraftSpecs(database, stateRoot);
+  }
 }
 
 export function dismissTask(database, owner, id) {

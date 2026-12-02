@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import core from "../core.cjs";
+import { decodeDraftSpec, encodeDraftSpec, materializeDraftSpec } from "../src/draft-specs.mjs";
 import { outcomePrefixLimit, receiptInstruction } from "../src/receipt.mjs";
 import { bindingStatus, dismissTask, listTasks, readWithRetry, refreshTask } from "../src/task-state.mjs";
 import { planWorktree, worktreeOverview } from "../src/worktree.mjs";
@@ -800,7 +801,7 @@ test("MCP submit, resume, list, dismiss and watch use the original draft without
     const next = await call("submit", { prompt: "next" });
     assert.notEqual(next.task_id, draft.task_id);
     assert.equal((await call("status", { ...args, include_bindings: true })).bound_workspace, null);
-    const nearLimit = await call("submit", { prompt: "x".repeat(7800), new_chat: true });
+    const nearLimit = await call("submit", { prompt: "x".repeat(7500), new_chat: true });
     assert.equal(nearLimit.execution_mode, "app");
     assert.equal(nearLimit.state, "awaiting_send");
 
@@ -819,6 +820,221 @@ test("MCP submit, resume, list, dismiss and watch use the original draft without
     assert.equal(recovered.task_id, slow.task_id);
     assert.equal(recovered.state, "awaiting_send");
   } finally { await client.close(); }
+});
+
+test("App draft specs preserve full text, resume the same path and recover history by marker", async t => {
+  const stateRoot = path.join(scratch, "draft spec state");
+  const statePath = path.join(stateRoot, "bridge.sqlite");
+  const workspace = path.join(scratch, "项目 草稿");
+  const opensPath = path.join(stateRoot, "opens.jsonl");
+  const historyPath = path.join(stateRoot, "sent.json");
+  mkdirSync(stateRoot);
+  mkdirSync(workspace);
+  const git = (...args) => execFileSync("git", ["-c", `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`, ...args], {
+    cwd: workspace, stdio: ["ignore", "pipe", "pipe"],
+  });
+  git("init", "--template=", "-b", "main");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "fixture");
+
+  const body = "审核项目启动流程。核对验证结果。\n\n" + "规".repeat(2000) + "\r\n核对末尾。";
+  const program = `
+    const core = require("./core.cjs");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const statePath = ${JSON.stringify(statePath)};
+    const opens = ${JSON.stringify(opensPath)};
+    const history = ${JSON.stringify(historyPath)};
+    let reportedUnknown = false;
+    core.startDesktop = async uri => {
+      const url = new URL(uri);
+      const workspace = url.searchParams.get("path");
+      const prompt = url.searchParams.get("prompt");
+      const spec = prompt.split("\\n").find(line => line.includes("draft-specs") && line.endsWith(".md"));
+      const inWorktree = spec && prompt.includes("审核项目启动流程。");
+      if (inWorktree && !fs.readFileSync(spec, "utf8").endsWith(${JSON.stringify(body)})) throw new Error("incomplete draft spec");
+      if (inWorktree && !fs.statSync(path.join(workspace, ".git")).isFile()) throw new Error("worktree not ready");
+      fs.appendFileSync(opens, JSON.stringify({ uri, workspace, prompt }) + "\\n");
+      if (inWorktree && !reportedUnknown) {
+        reportedUnknown = true;
+        throw Object.assign(new Error("opener not confirmed"), { code: "APP_OPEN_UNCONFIRMED" });
+      }
+    };
+    core.CodexReader = class { close() {} async read(method, params) {
+      if (!fs.existsSync(history)) return { data: [] };
+      const { id, workspace, prompt } = JSON.parse(fs.readFileSync(history, "utf8"));
+      if (method === "thread/list" && params.cwd === workspace) return { data: [{ id, preview: prompt }] };
+      if (method === "thread/turns/list" && params.threadId === id && params.itemsView === "full") return { data: [{
+        id: "finished-turn", status: "completed", completedAt: 123, items: [
+          { type: "userMessage", content: [{ type: "text", text: prompt }] },
+          { type: "agentMessage", phase: "final_answer", text: "Spec accepted." },
+        ],
+      }] };
+      throw new Error("unexpected history read");
+    } };
+    process.argv = ["node", "mcp", ${JSON.stringify(workspace)}, statePath, "unused"];
+    require("./mcp.cjs");
+  `;
+  const client = new Client({ name: "draft-spec-test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
+  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  const call = async (name, args) => {
+    const result = await invoke(name, args);
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return result.structuredContent ?? JSON.parse(result.content[0].text);
+  };
+  const opened = () => readFileSync(opensPath, "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+  const compose = (id, text) => `[AGY Codex task: ${id}]\n\n${text}${receiptInstruction}`;
+  const makeUri = (directory, prompt) => "codex://threads/new?" + new URLSearchParams({ path: directory, prompt });
+  const tag = randomUUID();
+  try {
+    const canonicalWorkspace = core.workspacePath(workspace);
+    const inline = "x".repeat(8000 - makeUri(canonicalWorkspace, compose(tag, "")).length);
+    const short = await call("submit", { prompt: inline });
+    assert.equal(short.state, "awaiting_send");
+    assert.equal(short.draft_spec_file, undefined);
+    assert.equal(opened()[0].uri.length, 8000);
+    assert.equal(opened()[0].prompt, compose(short.task_id, inline));
+    assert.equal(existsSync(path.join(stateRoot, "draft-specs")), false);
+
+    const session_name = "isolated";
+    const draft = await call("submit", { prompt: body, session_name, worktree: true });
+    assert.equal(draft.state, "dispatch_unknown");
+    const file = draft.draft_spec_file;
+    const first = opened().at(-1);
+    const rawLength = makeUri(first.workspace, compose(draft.task_id, body)).length;
+    assert.ok(rawLength > 8000 && first.uri.length <= 8000);
+    assert.equal(first.workspace, draft.worktree.path);
+    assert.match(first.prompt, new RegExp(`^\\[AGY Codex task: ${draft.task_id}\\]\\n\\n审核项目启动流程。 核对验证结果。`));
+    assert.ok(first.prompt.includes(file) && first.prompt.endsWith(receiptInstruction));
+    assert.equal(path.dirname(path.dirname(file)), path.join(stateRoot, "draft-specs"));
+    assert.match(path.basename(path.dirname(file)), /^项目 草稿-agy-isolated-[a-f0-9]{1,8}-[a-f0-9]{6}$/);
+    const date = new Date(draft.created_at).toISOString().slice(0, 10);
+    assert.equal(path.basename(file), `${date}_${session_name}_${draft.task_id.slice(0, 8)}.md`);
+    const spec = readReportFile(file);
+    assert.deepEqual(spec.metadata, { task_id: draft.task_id, session_name, workspace: first.workspace, created_at: draft.created_at });
+    assert.equal(spec.body, body);
+    t.diagnostic(`Chinese draft URL ${rawLength} -> ${first.uri.length} characters; boundary inline URL=${opened()[0].uri.length}`);
+
+    const args = { task_id: draft.task_id, session_name };
+    const before = statSync(file, { bigint: true });
+    const resumed = await call("resume_draft", args);
+    assert.equal(resumed.state, "awaiting_send");
+    assert.equal(resumed.draft_spec_file, file);
+    assert.deepEqual(opened().at(-1), first);
+    assert.equal(statSync(file, { bigint: true }).mtimeNs, before.mtimeNs);
+    renameSync(file, path.join(stateRoot, "first-spec.md"));
+    assert.equal((await call("resume_draft", args)).draft_spec_file, file);
+    assert.equal(readFileSync(file, "utf8"), spec.text);
+
+    renameSync(file, path.join(stateRoot, "rebuilt-spec.md"));
+    writeFileSync(file, "unrelated content");
+    const openedBefore = opened().length;
+    const refused = await invoke("resume_draft", args);
+    assert.ok(refused.isError);
+    assert.match(refused.content[0].text, /冲突文件/);
+    assert.equal(readFileSync(file, "utf8"), "unrelated content");
+    assert.equal(opened().length, openedBefore);
+    renameSync(file, path.join(stateRoot, "conflicting-spec.md"));
+    renameSync(path.join(stateRoot, "rebuilt-spec.md"), file);
+
+    const over = await call("submit", { prompt: inline + "x", session_name: "over-boundary" });
+    assert.equal(over.state, "awaiting_send");
+    assert.ok(over.draft_spec_file);
+    assert.equal(readReportFile(over.draft_spec_file).body, inline + "x");
+    assert.ok(opened().at(-1).prompt.endsWith(receiptInstruction));
+
+    const threadId = randomUUID();
+    writeFileSync(historyPath, JSON.stringify({ ...first, id: threadId }));
+    const accepted = await call("status", { ...args, report_mode: "full" });
+    assert.equal(accepted.state, "reported");
+    assert.equal(accepted.thread_id, threadId);
+    assert.equal(accepted.turn_id, "finished-turn");
+    assert.equal(accepted.report, "Spec accepted.");
+    assert.equal(existsSync(file), true);
+  } finally { await client.close(); }
+});
+
+test("startup prunes only old confirmed draft specs and preserves reserved collision paths", async () => {
+  const stateRoot = path.join(scratch, "prune-draft-specs");
+  const statePath = path.join(stateRoot, "bridge.sqlite");
+  mkdirSync(stateRoot);
+  const db = core.openDatabase(statePath);
+  const body = "保留正文。" + "规".repeat(2000);
+  const old = new Date(Date.now() - 31 * 86400000);
+  const uri = (workspace, prompt) => "codex://threads/new?" + new URLSearchParams({ path: workspace, prompt });
+  const get = id => db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+  const prepare = (id, owner, workspace, session) => {
+    db.prepare(`INSERT INTO tasks (id, owner, workspace, session_name, state, draft_prompt)
+      VALUES (?, ?, ?, ?, 'awaiting_send', ?)`).run(id, owner, workspace, session, encodeDraftSpec(body));
+    db.prepare("UPDATE tasks SET created_at = ?, updated_at = ? WHERE id = ?").run(old.toISOString(), old.toISOString(), id);
+    core.saveBinding(db, owner, session, null, id, workspace, null);
+    return publish(id).draft_spec_file;
+  };
+  function publish(id) {
+    const task = get(id);
+    return materializeDraftSpec(db, stateRoot, task, decodeDraftSpec(task.draft_prompt), uri);
+  }
+  const states = [
+    ["reported", "reported", true], ["no-report", "no_report", true], ["failed", "failed", true],
+    ["interrupted", "interrupted", true], ["awaiting", "awaiting_send"], ["unknown", "dispatch_unknown"],
+    ["dismissed", "dismissed"], ["running", "running"], ["dispatching", "dispatching"], ["recent", "reported"],
+    ["writer", "reported"], ["orphan", null], ["linked", null], ["metadata-mismatch", "reported"],
+  ];
+  const fixtures = new Map();
+  try {
+    const first = "01234567-0123-4123-8123-0123456789ab";
+    const second = "01234567-0123-4123-8123-1123456789ab";
+    const workspace = path.join(scratch, "same project");
+    const shortPath = prepare(first, "first", workspace, "default");
+    assert.match(path.basename(shortPath), /_01234567\.md$/);
+    renameSync(shortPath, path.join(stateRoot, "first.md"));
+    const fullPath = prepare(second, "second", workspace, "default");
+    assert.ok(fullPath.endsWith(`_${second}.md`));
+    renameSync(fullPath, path.join(stateRoot, "second.md"));
+    assert.equal(publish(second).draft_spec_file, fullPath);
+    assert.equal(publish(first).draft_spec_file, shortPath);
+    assert.equal(readReportFile(fullPath).metadata.task_id, second);
+
+    for (const [name, state, expired] of states) {
+      const id = randomUUID();
+      const file = prepare(id, "owner", path.join(scratch, name), name);
+      utimesSync(file, old, old);
+      if (!state) db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
+      else {
+        db.prepare("UPDATE tasks SET state = ?, writer_pid = ? WHERE id = ?").run(state, name === "writer" ? process.pid : null, id);
+        if (name !== "recent") db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(old.toISOString(), id);
+      }
+      if (name === "metadata-mismatch") {
+        // Preserve the generated filename and UTC date but alter the identity timestamp.
+        const changed = new Date(old.getTime() - 1).toISOString();
+        writeFileSync(file, readFileSync(file, "utf8").replace(old.toISOString(), changed));
+      }
+      fixtures.set(name, { file, expired });
+    }
+  } finally { db.close(); }
+
+  const recentDirectory = path.dirname(fixtures.get("recent").file);
+  const note = path.join(recentDirectory, "user-note.md");
+  writeFileSync(note, "keep me");
+  const link = path.join(recentDirectory, path.basename(fixtures.get("recent").file).replace(/_[a-f0-9]{8}\.md$/, "_abcdef12.md"));
+  symlinkSync(path.dirname(fixtures.get("orphan").file), link, process.platform === "win32" ? "junction" : "dir");
+  const linked = fixtures.get("linked");
+  const linkedBucket = path.dirname(linked.file);
+  const external = path.join(scratch, "external-draft-specs");
+  renameSync(linkedBucket, external);
+  symlinkSync(external, linkedBucket, process.platform === "win32" ? "junction" : "dir");
+  utimesSync(note, old, old);
+
+  await withReportBridge(statePath, async () => {
+    for (const [name, { file, expired }] of fixtures) {
+      assert.equal(existsSync(file), !expired, name);
+      if (expired) assert.equal(existsSync(path.dirname(file)), false, name);
+    }
+    assert.equal(lstatSync(link).isSymbolicLink(), true);
+    assert.equal(lstatSync(linkedBucket).isSymbolicLink(), true);
+    assert.ok(existsSync(path.join(external, path.basename(linked.file))));
+    assert.equal(readFileSync(note, "utf8"), "keep me");
+  });
 });
 
 test("MCP submit keeps CLI bindings and handles unreadable or occupied chats", async () => {

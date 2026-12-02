@@ -94,6 +94,10 @@ Give Antigravity a task, such as “Ask Codex to inspect this folder and briefly
 
 In Codex App mode (`app`), the bridge opens a new chat with a prefilled App draft. Review the text, keep the task marker, then click **Send**. In Codex CLI mode (`cli`), Codex CLI starts the turn immediately.
 
+When the encoded URL for a new App draft exceeds 8,000 characters, the bridge saves the full task text under `draft-specs/` beside the state database. The composer keeps the task marker, a preview, the specification path, and the receipt instructions. `submit` and `resume_draft` return that path as `draft_spec_file`. Reopening an unsent draft reuses the file or rebuilds it from the saved draft if missing. At startup, the bridge can delete a specification after Codex has confirmed the turn ended and 30 days have elapsed. Drafts awaiting delivery, dismissed tasks, and files without a matching task are retained.
+
+Codex App needs read access to the specification path, which may be outside the chat's workspace. If a strict workspace sandbox blocks the read, you can approve access to that file under your policy or resolve the original draft and dispatch through CLI mode, which passes the task text directly.
+
 ### Bind an existing Codex chat
 
 To copy the active chat's link in Codex App, press `⌘` + `⌥` + `L` on macOS or `Ctrl` + `Alt` + `L` on Windows and Linux. In a CLI-only setup, give Antigravity the full UUID of the saved Codex session. [Codex App keyboard shortcuts](https://learn.chatgpt.com/docs/reference/commands#keyboard-shortcuts)
