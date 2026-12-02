@@ -146,6 +146,8 @@ App 和 CLI 模式任务的 `watch` 终态回执与 `status(report_mode: "summar
 
 ### 日常操作
 
+任务复杂或需求还不明确时，可以先用 Antigravity 自带的 `/grill-me` 逐项厘清需求和验收标准，再由 `agydex` 派发给 Codex。澄清时若需要深入摸底代码库，由 Codex 做只读盘点。
+
 | 你想做什么 | 怎么操作 |
 | --- | --- |
 | 看当前绑在哪个会话 | 在 Antigravity 说「现在绑定的是哪个 Codex 会话？」 |

@@ -146,6 +146,8 @@ When a worktree is created, `worktree_environment.missing_local_paths` can list 
 
 ### Everyday commands
 
+For complex tasks or unclear requirements, use Antigravity's built-in `/grill-me` to clarify requirements and acceptance criteria one at a time before `agydex` dispatches the task to Codex. If clarification requires a closer look at the codebase, Codex handles the read-only review.
+
 | What you want | What to do |
 | --- | --- |
 | Check which chat is bound | Ask “Which Codex chat is bound?” |
