@@ -287,16 +287,18 @@ test("full report tools export oversized Markdown with task metadata, exact head
   const long = saveReportFixture(db, firstWorkspace, report, fixture);
   const otherProject = saveReportFixture(db, secondWorkspace, report, { session: "notes", created });
   const collision = saveReportFixture(db, firstWorkspace, report, { ...fixture, id: collidingId });
-  const short = saveReportFixture(db, firstWorkspace, `Short reply\n${"p".repeat(7800)}`);
-  const quoted = saveReportFixture(db, firstWorkspace, intro + '"'.repeat(4100));
+  const atBodyLimit = saveReportFixture(db, firstWorkspace, "文".repeat(4_095) + " JS");
+  const overBodyLimit = saveReportFixture(db, firstWorkspace, atBodyLimit.report + "x");
+  const escaped = saveReportFixture(db, firstWorkspace, intro + '"'.repeat(3_600));
   db.close();
 
   await withReportBridge(statePath, async call => {
+    assert.equal(Buffer.byteLength(atBodyLimit.report), 12_288);
     for (const tool of ["watch", "status"]) {
-      const { result, bytes } = await call(tool, short);
+      const { result, bytes } = await call(tool, atBodyLimit);
       assert.equal(result.report_kind, "full");
-      assert.equal(result.report, short.report);
-      assert.ok(bytes < 8800);
+      assert.equal(result.report, atBodyLimit.report);
+      assert.ok(bytes <= 14_336);
     }
     assert.equal(existsSync(reportsPath), false);
     const { result, bytes } = await call("watch", long);
@@ -321,11 +323,8 @@ test("full report tools export oversized Markdown with task metadata, exact head
       assert.deepEqual(heading, { title: `章节 ${i + 1}`, level: i % 3 + 1,
         line: lines.indexOf(`${"#".repeat(i % 3 + 1)} 章节 ${i + 1}`) + 1 });
     }
-    const { report_file, report_bytes, report_lines, report_headings, ...copy } = result;
-    const inline = { ...copy, report, report_kind: "full", report_truncated: false };
-    const oldBytes = Buffer.byteLength(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(inline) }] }));
-    assert.ok(bytes < 4096 && oldBytes > 10000);
-    t.diagnostic(`report body=${Buffer.byteLength(report)} B, Markdown=${result.report_bytes} B, inline MCP=${oldBytes} B, file MCP=${bytes} B`);
+    assert.ok(bytes < 4096);
+    t.diagnostic(`report body=${Buffer.byteLength(report)} B, Markdown=${result.report_bytes} B, file MCP=${bytes} B`);
 
     const before = statSync(file, { bigint: true });
     assert.deepEqual((await call("status", long)).result, result);
@@ -345,8 +344,10 @@ test("full report tools export oversized Markdown with task metadata, exact head
     const otherFile = (await call("status", otherProject)).result.report_file;
     assert.match(path.basename(path.dirname(otherFile)), /^示例项目-[a-f0-9]{6}$/);
     assert.notEqual(path.dirname(otherFile), bucket);
-    assert.ok(Buffer.byteLength(quoted.report) <= 8192);
-    assert.equal((await call("status", quoted)).result.report_kind, "file");
+    assert.equal((await call("status", overBodyLimit)).result.report_kind, "file");
+    assert.ok(Buffer.byteLength(escaped.report) <= 12_288);
+    assert.ok(Buffer.byteLength(JSON.stringify(JSON.stringify(escaped.report))) > 14_336);
+    assert.equal((await call("status", escaped)).result.report_kind, "file");
   });
 });
 
@@ -739,7 +740,7 @@ test("MCP submit, resume, list, dismiss and watch use the original draft without
       const msg = new URL(uri).searchParams.get("prompt");
       const id = core.taskMarker.exec(msg)[1];
       if (msg.includes("original") && !msg.includes("AGY_SUMMARY_BEGIN")) throw new Error("missing receipt instruction");
-      if (uri.length > 8000) throw new Error("oversized draft");
+      if (uri.length > 20_000) throw new Error("oversized draft");
       if (seen.has(id) && seen.get(id) !== uri) throw new Error("different draft");
       if (msg.includes("missing opener") || (msg.includes("slow opener") && !seen.has(id))) {
         seen.set(id, uri);
@@ -801,7 +802,7 @@ test("MCP submit, resume, list, dismiss and watch use the original draft without
     const next = await call("submit", { prompt: "next" });
     assert.notEqual(next.task_id, draft.task_id);
     assert.equal((await call("status", { ...args, include_bindings: true })).bound_workspace, null);
-    const nearLimit = await call("submit", { prompt: "x".repeat(7500), new_chat: true });
+    const nearLimit = await call("submit", { prompt: "规".repeat(2100), new_chat: true });
     assert.equal(nearLimit.execution_mode, "app");
     assert.equal(nearLimit.state, "awaiting_send");
 
@@ -836,7 +837,7 @@ test("App draft specs preserve full text, resume the same path and recover histo
   git("init", "--template=", "-b", "main");
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "fixture");
 
-  const body = "审核项目启动流程。核对验证结果。\n\n" + "规".repeat(2000) + "\r\n核对末尾。";
+  const body = "审核项目启动流程。核对验证结果。\n\n" + "规".repeat(2300) + "\r\n核对末尾。";
   const program = `
     const core = require("./core.cjs");
     const fs = require("node:fs");
@@ -888,11 +889,12 @@ test("App draft specs preserve full text, resume the same path and recover histo
   const tag = randomUUID();
   try {
     const canonicalWorkspace = core.workspacePath(workspace);
-    const inline = "x".repeat(8000 - makeUri(canonicalWorkspace, compose(tag, "")).length);
+    const chinese = "规".repeat(2000);
+    const inline = chinese + "x".repeat(20_000 - makeUri(canonicalWorkspace, compose(tag, chinese)).length);
     const short = await call("submit", { prompt: inline });
     assert.equal(short.state, "awaiting_send");
     assert.equal(short.draft_spec_file, undefined);
-    assert.equal(opened()[0].uri.length, 8000);
+    assert.equal(opened()[0].uri.length, 20_000);
     assert.equal(opened()[0].prompt, compose(short.task_id, inline));
     assert.equal(existsSync(path.join(stateRoot, "draft-specs")), false);
 
@@ -902,7 +904,7 @@ test("App draft specs preserve full text, resume the same path and recover histo
     const file = draft.draft_spec_file;
     const first = opened().at(-1);
     const rawLength = makeUri(first.workspace, compose(draft.task_id, body)).length;
-    assert.ok(rawLength > 8000 && first.uri.length <= 8000);
+    assert.ok(rawLength > 20_000 && first.uri.length <= 20_000);
     assert.equal(first.workspace, draft.worktree.path);
     assert.match(first.prompt, new RegExp(`^\\[AGY Codex task: ${draft.task_id}\\]\\n\\n审核项目启动流程。 核对验证结果。`));
     assert.ok(first.prompt.includes(file) && first.prompt.endsWith(receiptInstruction));

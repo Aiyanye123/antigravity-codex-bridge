@@ -7,7 +7,7 @@ import { receiptInstruction } from "./receipt.mjs";
 const section = "draft-specs";
 const draftPrefix = "AGY_DRAFT_SPEC_V1 ";
 const terminal = new Set(["reported", "no_report", "failed", "interrupted"]);
-export const draftUriLimit = 8000;
+export const draftUriLimit = 20_000;
 
 export function encodeDraftSpec(body, filename = "") {
   return `${draftPrefix}${filename}\n${body}`;
@@ -71,7 +71,7 @@ export function materializeDraftSpec(database, stateRoot, task, spec, draftUri) 
     }
     const file = managedChild(expectedDirectory, name);
     const uri = draftUri(task.workspace, shortDraft(task.id, file, spec.body));
-    if (uri.length > draftUriLimit) throw new Error("工作区与规格文件路径过长，缩短后的 App 草稿链接仍超过 8000 字符。请使用较短的工作区或改用 CLI 模式。");
+    if (uri.length > draftUriLimit) throw new Error(`工作区与规格文件路径过长，缩短后的 App 草稿链接仍超过 ${draftUriLimit} 字符。请使用较短的工作区或改用 CLI 模式。`);
     if (!spec.filename) database.prepare("UPDATE tasks SET draft_prompt = ? WHERE id = ?").run(encodeDraftSpec(spec.body, name), task.id);
     return { name, file, uri };
   });

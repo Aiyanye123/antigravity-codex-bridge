@@ -45,6 +45,8 @@ let shutdown;
 const appTakeover = "该 Codex 会话正被其他进程占用，任务已自动转入 App 队列，沿用该会话的沙箱和审批设置。";
 const completedWatches = new Map();
 const completedWatchLimit = 1024;
+const inlineReportByteLimit = 12_288;
+const inlineReportJsonByteLimit = 14_336;
 const codexTerminalStates = new Set(["reported", "no_report", "failed", "interrupted"]);
 const sessionNameParam = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/).optional()
   .describe("目标并行会话名。省略时使用 default。");
@@ -147,9 +149,9 @@ function reportStatus(task, watchState, extra = {}, {
     ...extra,
   };
   if (reportMode !== "full" || !task.report) return render(result);
-  if (Buffer.byteLength(task.report) <= 8192) {
+  if (Buffer.byteLength(task.report) <= inlineReportByteLimit) {
     const inline = render(result);
-    if (Buffer.byteLength(JSON.stringify(inline)) <= 8800) return inline;
+    if (Buffer.byteLength(JSON.stringify(inline)) <= inlineReportJsonByteLimit) return inline;
   }
 
   const summary = { ...result, ...reportFields(task.report, "summary", outcome?.summary) };
@@ -229,7 +231,7 @@ function prepareAppDraft(task) {
   const spec = decodeDraftSpec(task.draft_prompt);
   if (spec) return materializeDraftSpec(database, stateRoot, task, spec, draftUri);
   const uri = draftUri(task.workspace, task.draft_prompt);
-  if (uri.length > draftUriLimit) throw new Error("原草稿链接超过 8000 字符，请核对原任务。");
+  if (uri.length > draftUriLimit) throw new Error(`原草稿链接超过 ${draftUriLimit} 字符，请核对原任务。`);
   return { uri };
 }
 
