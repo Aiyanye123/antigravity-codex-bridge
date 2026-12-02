@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -230,6 +230,175 @@ test("MCP startup clears expired receipts without changing task history or bindi
       assert.ok(cleaned.prepare("SELECT updated_at FROM tasks WHERE id = ?").get(running.id).updated_at > old);
     } finally { cleaned.close(); }
   } finally { await client.close(); }
+});
+
+async function withReportBridge(statePath, run) {
+  const client = new Client({ name: "report-file-test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath,
+    args: [path.join(root, "mcp.cjs"), root, statePath, "unused"], cwd: root }));
+  try {
+    await run(async (method, task) => {
+      const reply = await client.callTool({ name: method,
+        arguments: { task_id: task.id, report_mode: "full", ...(method === "status" && { session_name: task.session_name }) },
+        _meta: { "antigravity.google/root_conversation_id": "owner" } });
+      assert.ok(!reply.isError, JSON.stringify(reply.content));
+      return { result: JSON.parse(reply.content[0].text), bytes: Buffer.byteLength(JSON.stringify(reply)) };
+    });
+  } finally { await client.close(); }
+}
+
+function saveReportFixture(db, workspace, report, { id = randomUUID(), session = "default", created = new Date().toISOString() } = {}) {
+  db.prepare(`INSERT INTO tasks(id, owner, session_name, workspace, thread_id, turn_id, state, report)
+    VALUES (?, 'owner', ?, ?, ?, ?, 'reported', ?)`)
+    .run(id, session, workspace, randomUUID(), randomUUID(), report);
+  db.prepare("UPDATE tasks SET created_at = ? WHERE id = ?").run(created, id);
+  return db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+}
+
+function readReportFile(file) {
+  const text = readFileSync(file, "utf8");
+  assert.ok(text.startsWith("---\n"));
+  const end = text.indexOf("\n---\n\n", 4);
+  assert.ok(end > 0);
+  const metadata = Object.fromEntries(text.slice(4, end).split("\n").map(line => {
+    const split = line.indexOf(": ");
+    return [line.slice(0, split), JSON.parse(line.slice(split + 2))];
+  }));
+  return { text, metadata, body: text.slice(end + "\n---\n\n".length) };
+}
+
+test("full report tools export oversized Markdown with task metadata, exact headings and stable paths", async t => {
+  const target = path.join(scratch, "export-state");
+  mkdirSync(target);
+  const statePath = path.join(target, "bridge.sqlite");
+  const reportsPath = path.join(target, "reports");
+  const firstWorkspace = path.join(scratch, "first", "示例项目");
+  const secondWorkspace = path.join(scratch, "second", "示例项目");
+  const summary = "验证通过，详细证据见章节。";
+  const intro = `AGY_SUMMARY_BEGIN\r\nOutcome: completed\r\n${summary}\r\nAGY_SUMMARY_END\r\n`;
+  const report = intro + "```sh\r\n# 这不是目录\r\n```\r\n" + Array.from({ length: 24 }, (_, i) =>
+    `${"#".repeat(i % 3 + 1)} 章节 ${i + 1}\r\n${"这一段用来核对中文报告与原始换行。".repeat(11)}\n`).join("");
+  const db = core.openDatabase(statePath);
+  const created = "2026-11-28T00:15:00+08:00";
+  const id = "01234567-0123-4123-8123-0123456789ab";
+  const collidingId = "01234567-0123-4123-8123-1123456789ab";
+  const fixture = { id, session: "notes", created };
+  const long = saveReportFixture(db, firstWorkspace, report, fixture);
+  const otherProject = saveReportFixture(db, secondWorkspace, report, { session: "notes", created });
+  const collision = saveReportFixture(db, firstWorkspace, report, { ...fixture, id: collidingId });
+  const short = saveReportFixture(db, firstWorkspace, `Short reply\n${"p".repeat(7800)}`);
+  const quoted = saveReportFixture(db, firstWorkspace, intro + '"'.repeat(4100));
+  db.close();
+
+  await withReportBridge(statePath, async call => {
+    for (const tool of ["watch", "status"]) {
+      const { result, bytes } = await call(tool, short);
+      assert.equal(result.report_kind, "full");
+      assert.equal(result.report, short.report);
+      assert.ok(bytes < 8800);
+    }
+    assert.equal(existsSync(reportsPath), false);
+    const { result, bytes } = await call("watch", long);
+    assert.equal(result.report_kind, "file");
+    assert.equal(result.report, summary);
+    assert.equal(result.outcome, "completed");
+    const file = result.report_file;
+    const bucket = path.dirname(file);
+    assert.equal(path.dirname(bucket), reportsPath);
+    assert.match(path.basename(bucket), /^示例项目-[a-f0-9]{6}$/);
+    assert.equal(path.basename(file), "2026-11-27_notes_01234567.md");
+    const { text, metadata, body } = readReportFile(file);
+    assert.deepEqual(metadata, { task_id: id, session_name: "notes", workspace: firstWorkspace, thread_id: long.thread_id,
+      turn_id: long.turn_id, outcome: "completed", created_at: created, updated_at: long.updated_at });
+    assert.equal(body, report);
+    assert.equal(result.report_bytes, Buffer.byteLength(text));
+    const lines = text.split(/\r?\n/);
+    assert.equal(result.report_lines, lines.length - 1);
+    assert.equal(result.report_headings.length, 20);
+    for (let i = 0; i < 20; i++) {
+      const heading = result.report_headings[i];
+      assert.deepEqual(heading, { title: `章节 ${i + 1}`, level: i % 3 + 1,
+        line: lines.indexOf(`${"#".repeat(i % 3 + 1)} 章节 ${i + 1}`) + 1 });
+    }
+    const { report_file, report_bytes, report_lines, report_headings, ...copy } = result;
+    const inline = { ...copy, report, report_kind: "full", report_truncated: false };
+    const oldBytes = Buffer.byteLength(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(inline) }] }));
+    assert.ok(bytes < 4096 && oldBytes > 10000);
+    t.diagnostic(`report body=${Buffer.byteLength(report)} B, Markdown=${result.report_bytes} B, inline MCP=${oldBytes} B, file MCP=${bytes} B`);
+
+    const before = statSync(file, { bigint: true });
+    assert.deepEqual((await call("status", long)).result, result);
+    assert.equal(statSync(file, { bigint: true }).mtimeNs, before.mtimeNs);
+    const conflictFile = (await call("status", collision)).result.report_file;
+    assert.equal(path.basename(conflictFile), `2026-11-27_notes_${collidingId}.md`);
+    assert.equal(readReportFile(file).metadata.task_id, id);
+    assert.equal(readReportFile(conflictFile).metadata.task_id, collidingId);
+    renameSync(file, path.join(target, "manually-removed-export.md"));
+    assert.equal((await call("status", long)).result.report_file, file);
+    assert.equal(readFileSync(file, "utf8"), text);
+    const db = core.openDatabase(statePath);
+    db.prepare("UPDATE tasks SET report = ? WHERE id = ?").run(report + "\n追加修订。", long.id);
+    db.close();
+    assert.equal((await call("status", long)).result.report_file, file);
+    assert.equal(readReportFile(file).body, report + "\n追加修订。");
+    const otherFile = (await call("status", otherProject)).result.report_file;
+    assert.match(path.basename(path.dirname(otherFile)), /^示例项目-[a-f0-9]{6}$/);
+    assert.notEqual(path.dirname(otherFile), bucket);
+    assert.ok(Buffer.byteLength(quoted.report) <= 8192);
+    assert.equal((await call("status", quoted)).result.report_kind, "file");
+  });
+});
+
+test("startup deletes only expired managed Markdown and removes empty project buckets", async t => {
+  const target = path.join(scratch, "prune-state");
+  mkdirSync(target);
+  const statePath = path.join(target, "bridge.sqlite");
+  const report = `AGY_SUMMARY_BEGIN\nReady.\nAGY_SUMMARY_END\n${"x".repeat(9000)}`;
+  const db = core.openDatabase(statePath);
+  const tasks = Object.fromEntries(["old", "fresh", "active", "orphan", "recent-orphan", "linked-bucket"].map(name =>
+    [name, saveReportFixture(db, path.join(scratch, name), report)]));
+  db.close();
+  const files = {};
+  await withReportBridge(statePath, async call => {
+    for (const [name, task] of Object.entries(tasks)) files[name] = (await call("status", task)).result.report_file;
+  });
+  const old = new Date(Date.now() - 31 * 86400000);
+  for (const name of ["fresh", "active", "orphan"]) utimesSync(files[name], old, old);
+  const other = path.join(path.dirname(files.fresh), "notes.md");
+  writeFileSync(other, "User note.");
+  utimesSync(other, old, old);
+  const matching = path.join(path.dirname(files.fresh), path.basename(files.fresh).replace(/_[a-f0-9]{8}\.md$/, "_ffeeddcc.md"));
+  writeFileSync(matching, "Filename matches but no bridge metadata.");
+  utimesSync(matching, old, old);
+  const link = path.join(path.dirname(files.fresh), path.basename(files.fresh).replace(/_[a-f0-9]{8}\.md$/, "_abcdef12.md"));
+  try { symlinkSync(files.orphan, link, "file"); }
+  catch (error) {
+    if (process.platform !== "win32" || !["EPERM", "EACCES"].includes(error.code)) throw error;
+    symlinkSync(path.dirname(files.orphan), link, "junction");
+    t.diagnostic("File symlinks require additional Windows privileges here. Verified a junction at a managed filename instead.");
+  }
+  const external = path.join(scratch, "external-cache");
+  const otherBucket = path.dirname(files["linked-bucket"]);
+  renameSync(otherBucket, external);
+  symlinkSync(external, otherBucket, process.platform === "win32" ? "junction" : "dir");
+  const outside = path.join(external, path.basename(files["linked-bucket"]));
+  utimesSync(outside, old, old);
+  const update = core.openDatabase(statePath);
+  update.prepare("UPDATE tasks SET state = 'running' WHERE id = ?").run(tasks.active.id);
+  update.prepare("UPDATE tasks SET updated_at = ? WHERE id IN (?, ?)").run(old.toISOString(), tasks.old.id, tasks.active.id);
+  update.prepare("DELETE FROM tasks WHERE id IN (?, ?, ?)").run(tasks.orphan.id, tasks["recent-orphan"].id, tasks["linked-bucket"].id);
+  update.close();
+
+  await withReportBridge(statePath, async call => {
+    assert.equal((await call("status", tasks.old)).result.has_report, false);
+    for (const name of ["old", "orphan"]) {
+      assert.equal(existsSync(files[name]), false);
+      assert.equal(existsSync(path.dirname(files[name])), false);
+    }
+    for (const file of [files.fresh, files.active, files["recent-orphan"], other, matching, outside]) assert.ok(existsSync(file), file);
+    assert.equal(lstatSync(link).isSymbolicLink(), true);
+    assert.equal(lstatSync(otherBucket).isSymbolicLink(), true);
+  });
 });
 
 test("late history cannot revive a dismissed task or replace a newer pending binding", async () => {
@@ -1364,7 +1533,9 @@ test("packaged MCP recovers terminal evidence from App and disconnected CLI hist
     assert.deepEqual(summary, receipt);
     assert.ok(watchBytes < 4096 && summaryBytes < 4096);
     const { data: full, bytes: fullBytes } = await call("status", { task_id: desktop, report_mode: "full" });
-    assert.equal(full.report, report);
+    assert.equal(full.report_kind, "file");
+    assert.equal(full.report, "验证结论与执行结果。");
+    assert.equal(readReportFile(full.report_file).body, report);
     for (const field of ["command_count", "tool_results", "changed_files", "model_reroutes", "bindings"]) {
       assert.equal(full[field], undefined);
     }
@@ -1557,7 +1728,7 @@ test("MCP status and watch keep summaries compact and recent replies stay inside
   const end = "\nAGY_SUMMARY_END";
   const caseReports = [
     ["completed", report, "completed", task],
-    ["partial", withSummary(`Outcome: partial\n${"🌱".repeat(1500)}`), "partial"],
+    ["partial", withSummary(`Outcome: partial\n${"🌱".repeat(1200)}`), "partial"],
     ["blocked", ("Report\n" + withSummary("Outcome: blocked\nMissing input.")).replaceAll("\n", "\r\n"), "blocked"],
     ["absent", withSummary(summary)],
     ["invalid", withSummary("Outcome: success\nUnknown enum.")],

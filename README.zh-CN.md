@@ -122,6 +122,8 @@ App 和 CLI 模式任务的 `watch` 终态回执与 `status(report_mode: "summar
 
 等待前已确定要看全文时，可用 `watch(report_mode: "full")`。它默认省略证据，也可显式指定 `evidence_mode`。多个任务共享同一回合时，摘要之后可返回一次全文，之后的等待省略重复回执。需要重新读取时仍可用 `status`。
 
+`watch` 和 `status` 取全文时，正文不超过 8,192 UTF-8 字节且 MCP 工具结果不超过 8,800 字节会直接返回原文。超限时返回摘要与 `report_kind: "file"`，可用 `read_file` 读 `report_file`，或按 `report_headings` 的文件行号跳读。UTF-8 Markdown 文件顶部附任务信息，正文保留原样，保存在状态库同级的 `reports/<项目>-<hash6>/`。SQLite 仍保留原文时，再查全文可重建丢失的导出。桥接启动时直接删除超过 30 天的受管报告缓存，并移除已空的项目目录。
+
 `watch`、`status`、`list_tasks` 及各绑定的最新任务可以为已回复回合显示可选的 `outcome`。`completed` 表示交付与必要验证已完成，`partial` 表示仍有工作或验证未完成，`blocked` 表示缺少关键前置条件。它是 Codex 对整轮的自评，不改变任务状态。摘要省略已识别的标签行，全文保留原样。
 
 ### 并行安排任务

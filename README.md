@@ -122,6 +122,8 @@ In App and CLI modes, the final `watch` result and `status(report_mode: "summary
 
 When you already know you need the full reply, use `watch(report_mode: "full")`. It omits evidence by default and accepts an explicit `evidence_mode`. If tasks share a Codex turn, the bridge can deliver one full reply after a summary. After the full reply, subsequent waits on that shared turn omit the duplicate report. `status` can still reread it on demand.
 
+In full mode, `watch` and `status` keep replies inline when the body is at most 8,192 UTF-8 bytes and the MCP tool result is at most 8,800 bytes. Larger replies return a summary and `report_kind: "file"`. Open `report_file` with `read_file`, or use `report_headings` to read a range of file lines. The UTF-8 Markdown export keeps the original body below task metadata and is stored beside the state database in `reports/<project>-<hash6>/`. Requesting the full reply again can rebuild a missing export while SQLite still holds the report. On startup, the bridge deletes expired managed exports after 30 days and removes empty project directories.
+
 For a reported turn, `watch`, `status`, `list_tasks`, and the latest task in each binding can show an optional `outcome`. Codex uses `completed` for delivered work, `partial` when work or verification remains, and `blocked` when a missing prerequisite prevents the main delivery. It describes the whole turn and does not change the task state. Summaries omit the recognized tag line. Full replies keep it.
 
 ### Run tasks in parallel

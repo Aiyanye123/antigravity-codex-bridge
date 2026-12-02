@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
+import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -10,6 +11,7 @@ import {
   refreshTask, releaseAbandonedWriter, taskIdsForTurn, validateFollowUp, waitingForUser, worktreeOccupancy,
 } from "./task-state.mjs";
 import { excerpt, parseOutcome, receiptInstruction, recentReplies, reportFields } from "./receipt.mjs";
+import { exportReport } from "./report-files.mjs";
 import { addWorktree, inspectWorktree, planWorktree, worktreeEnvironment, worktreeOverview } from "./worktree.mjs";
 import { DirectRun, threadHasActiveWriter } from "./direct-run.mjs";
 import { listCodexModels, listCodexThreads, validateModelOverrides } from "./codex-discovery.mjs";
@@ -26,7 +28,8 @@ if (!["app", "cli"].includes(defaultMode) || extraArgs.length) {
 }
 const workspace = workspacePath(directory);
 const database = openDatabase(statePath);
-clearExpiredReports(database);
+const stateRoot = statePath === ":memory:" ? null : dirname(resolve(statePath));
+clearExpiredReports(database, stateRoot);
 const reader = new CodexReader(codex, { cwd: workspace });
 const server = new McpServer({ name: "agy-codex-bridge", version: "0.1.0" }, {
   instructions: "Use bridge tools directly.",
@@ -113,7 +116,7 @@ function reportStatus(task, watchState, extra = {}, {
   const worktree = binding?.workspace && sameWorkspace(binding.workspace, task.workspace) ? bindingWorktree(binding) : null;
   const outcome = parseOutcome(task.state, task.report);
   const render = reportMode === "none" && evidenceMode === "none" ? reply : textReply;
-  return render({
+  const result = {
     task_id: task.id,
     session_name: task.session_name,
     state: task.state,
@@ -141,7 +144,25 @@ function reportStatus(task, watchState, extra = {}, {
     can_follow_up: Boolean(task.thread_id && task.thread_id === binding?.thread_id && !["dismissed","cancelled"].includes(task.state)),
     ...(watchState && { watch_state: watchState }),
     ...extra,
-  });
+  };
+  if (reportMode !== "full" || !task.report) return render(result);
+  if (Buffer.byteLength(task.report) <= 8192) {
+    const inline = render(result);
+    if (Buffer.byteLength(JSON.stringify(inline)) <= 8800) return inline;
+  }
+
+  const summary = { ...result, ...reportFields(task.report, "summary", outcome?.summary) };
+  if (Buffer.byteLength(JSON.stringify(JSON.stringify(summary.report))) > 3600) {
+    summary.report = excerpt(summary.report, 400);
+    summary.report_truncated = true;
+  }
+  try {
+    if (!stateRoot) throw new Error("缺少报告状态目录。");
+    return render({ ...summary, ...exportReport(database, stateRoot, task, outcome?.outcome) });
+  } catch {
+    return render({ ...summary, report_kind: summary.report_kind === "full" ? "summary" : summary.report_kind,
+      report_note: "无法导出全文文件，已返回摘要。请检查桥接受管报告目录后重试。" });
+  }
 }
 
 function completedWatch(task, signal, report) {
@@ -614,7 +635,7 @@ function directProgress(task) {
 }
 
 server.registerTool("status", {
-  description: "查询当前 Antigravity 任务状态。include_progress=true 查看本进程中的 CLI 进度快照。report_mode=summary 查看结果摘要，full 查看完整回复。可等待至多 25 秒。",
+  description: "查询当前 Antigravity 任务状态。include_progress=true 查看本进程中的 CLI 进度快照。report_mode=summary 查看结果摘要，full 查看完整回复或报告文件。可等待至多 25 秒。",
   inputSchema: {
     task_id: z.string().uuid().optional(),
     session_name: sessionNameParam,
@@ -805,7 +826,7 @@ server.registerTool("approve", {
 });
 
 server.registerTool("watch", {
-  description: "后台等待任务到达审批、用户输入或终态。回应后仍在执行时再调用。终态默认返回摘要，report_mode=full 返回完整回复。",
+  description: "后台等待任务到达审批、用户输入或终态。回应后仍在执行时再调用。终态默认返回摘要，report_mode=full 返回完整回复或报告文件。",
   inputSchema: {
     task_id: z.string().uuid(), report_mode: z.enum(["summary", "full"]).optional(), evidence_mode: evidenceModeParam,
   },

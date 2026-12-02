@@ -1,6 +1,7 @@
 import core from "../core.cjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { finalMessage, outcomePrefixLimit, parseOutcome, redactAttachmentPaths } from "./receipt.mjs";
+import { clearExpiredReportFiles } from "./report-files.mjs";
 import { TurnEvidence, encodeRecoveredEvidence } from "./turn-evidence.mjs";
 
 const { defaultSession, getBinding, markAccepted, recordResult, taskMarker, transaction } = core;
@@ -41,13 +42,14 @@ export function assertNoDirectWriter(database, owner, sessionName, threadId = nu
   }
 }
 
-export function clearExpiredReports(database) {
+export function clearExpiredReports(database, stateRoot) {
   const nonterminal = [...ongoing];
   database.prepare(`
     UPDATE tasks SET report = NULL, tool_results_json = NULL
     WHERE (report IS NOT NULL OR tool_results_json IS NOT NULL) AND state NOT IN (${nonterminal.map(() => "?").join(", ")})
       AND julianday(coalesce(updated_at, created_at)) < julianday('now', '-30 days')
   `).run(...nonterminal);
+  if (stateRoot) clearExpiredReportFiles(database, stateRoot, ongoing);
 }
 
 export function dismissTask(database, owner, id) {
