@@ -111,11 +111,11 @@ export function latestTasksBySession(database, owner) {
 
 export function worktreeOccupancy(database) {
   return database.prepare(`
-    SELECT 'binding' AS kind, coalesce(binding.workspace, draft.workspace) AS workspace,
+    SELECT 'binding' AS kind, binding.owner, binding.session_name, coalesce(binding.workspace, draft.workspace) AS workspace,
       binding.worktree_path, binding.thread_id
     FROM bindings AS binding LEFT JOIN tasks AS draft ON draft.id = binding.pending_task_id AND draft.owner = binding.owner
     UNION ALL
-    SELECT 'task', workspace, NULL, thread_id FROM tasks
+    SELECT 'task', owner, session_name, workspace, NULL, thread_id FROM tasks
     WHERE writer_pid IS NOT NULL OR state IN (${[...ongoing].map(() => "?").join(", ")})
   `).all(...ongoing);
 }
@@ -175,7 +175,7 @@ export function validateFollowUp(database, owner, taskId, newChat, sessionName =
   return task.thread_id;
 }
 
-function markedTaskIds(turn) {
+export function markedTaskIds(turn) {
   const ids = new Set();
   for (const item of turn.items) {
     if (item.type !== "userMessage") continue;
@@ -187,7 +187,7 @@ function markedTaskIds(turn) {
   return ids;
 }
 
-async function findTurn(read, task, itemsView) {
+export async function findTurn(read, task, itemsView) {
   const pages = historyPages(read, "thread/turns/list", {
     threadId: task.thread_id, limit: 20, sortDirection: "desc", itemsView,
   });
@@ -197,11 +197,11 @@ async function findTurn(read, task, itemsView) {
   }
 }
 
-function hasCompletedAt(turn) {
+export function hasCompletedAt(turn) {
   return Number.isSafeInteger(turn.completedAt) && turn.completedAt > 0;
 }
 
-async function readTurnItems(read, threadId, turnId) {
+export async function readTurnItems(read, threadId, turnId) {
   const items = new Map();
   const cursors = new Set();
   let cursor;

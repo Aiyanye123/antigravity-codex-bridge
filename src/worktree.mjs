@@ -17,7 +17,21 @@ async function git(cwd, args, timeout = 15000) {
   return stdout;
 }
 
-async function repository(directory) {
+export async function readOnlyGit(cwd) {
+  const env = { ...process.env, LC_ALL: "C", GIT_NO_LAZY_FETCH: "1" };
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_EXTERNAL_DIFF"]) delete env[key];
+  const options = { cwd, env, windowsHide: true, timeout: 5000, maxBuffer: 512 * 1024 };
+  const read = async args => (await run("git", ["--no-pager", "--no-optional-locks", "--literal-pathspecs",
+    "-c", "core.fsmonitor=false", ...args], options)).stdout;
+  const filters = await read(["config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|process|required)$"])
+    .catch(error => { if (error.code === 1) return ""; throw error; });
+  // Reading a changed file can invoke a repository's clean filter unless it is disabled.
+  const overrides = [...new Set(filters.split("\0").filter(Boolean))].flatMap(key =>
+    ["-c", `${key}=${key.endsWith(".required") ? "false" : ""}`]);
+  return args => read([...overrides, ...args]);
+}
+
+export async function repository(directory) {
   let root;
   try {
     const top = await git(directory, ["rev-parse", "--show-toplevel"]);
@@ -94,9 +108,10 @@ function insideTree(root, directory) {
   return offset !== ".." && !offset.startsWith(`..${sep}`) && !isAbsolute(offset);
 }
 
-async function dirtyFiles(directory) {
-  const output = await git(directory, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z",
-    "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"]);
+async function dirtyFiles(directory, consoleRead) {
+  const args = ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching"];
+  const output = consoleRead ? await (await readOnlyGit(directory))([...args, "--ignore-submodules=all"]) :
+    await git(directory, ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args, "--ignore-submodules=none"]);
   const records = output.split("\0");
   const files = [];
   let tracked = 0, untracked = 0, ignored = 0;
@@ -137,7 +152,7 @@ async function isAncestor(directory, commit, head) {
   }
 }
 
-async function summarizeWorktree(item, repo) {
+async function summarizeWorktree(item, repo, consoleRead) {
   const tree = repo?.trees?.find(tree => sameTreePath(tree.path, item.path));
   const branch = tree ? tree.branch : item.branch;
   const result = {
@@ -162,7 +177,7 @@ async function summarizeWorktree(item, repo) {
     }
     if (!tree) blockers.push("unregistered_worktree");
     if (result.exists && tree && !tree.bare) {
-      Object.assign(result, await dirtyFiles(item.path));
+      Object.assign(result, await dirtyFiles(item.path, consoleRead));
       if (result.tracked_change_count) blockers.push("tracked_changes");
       if (result.untracked_count) blockers.push("untracked_files");
       if (result.has_ignored_files) blockers.push("ignored_files");
@@ -195,7 +210,7 @@ async function summarizeWorktree(item, repo) {
   return result;
 }
 
-function worktreeUsage(directory, occupancy, bindings) {
+function worktreeUsage(directory, occupancy, bindings, includeDetails) {
   const resolved = new Map();
   const canonical = path => {
     if (!path || !isAbsolute(path)) return null;
@@ -216,11 +231,16 @@ function worktreeUsage(directory, occupancy, bindings) {
   return item => {
     const path = canonical(item.path);
     let active = 0, bound = 0, unlocated = 0;
+    const occupants = new Map();
     for (const row of occupancy) {
       const paths = [...pathsOf(row), ...(threadPaths.get(row.thread_id) ?? [])];
       if (path && paths.some(candidate => insideTree(path, candidate))) {
         if (row.kind === "task") active++;
         else bound++;
+        if (includeDetails) {
+          const key = JSON.stringify([row.kind, row.owner, row.session_name]);
+          occupants.set(key, { kind: row.kind, owner_short: row.owner.slice(0, 8), session_name: row.session_name });
+        }
       } else if (row.kind === "binding" && row.thread_id && !paths.length) {
         unlocated++;
       }
@@ -234,21 +254,29 @@ function worktreeUsage(directory, occupancy, bindings) {
     if (ready !== null) ready = blockers.length ? false : true;
     if (unlocated && blockers.length === 1) ready = null;
     return { ...item, cleanup_ready: ready, active_task_count: active, binding_count: bound,
+      ...(includeDetails && { occupants: [...occupants.values()] }),
       ...(unlocated && { unlocated_binding_count: unlocated }) };
   };
 }
 
-export async function worktreeOverview(directory, bindings, readOccupancy) {
+export async function worktreeOverview(directory, bindings, readOccupancy, { includeAll = false } = {}) {
   let current;
   let note;
   try { current = await repository(directory); }
   catch {
     note = "Could not read the repository's Git worktrees. Only bound worktrees are listed.";
   }
-  const items = bindings.filter(binding => binding.worktree)
-    .map(binding => ({ ...binding.worktree, session_name: binding.session_name }));
-  for (const tree of current?.trees.slice(1) ?? []) {
-    if (!bridgeBranch.test(tree.branch ?? "") || items.some(item => sameTreePath(item.path, tree.path))) continue;
+  const items = [];
+  for (const binding of bindings) {
+    if (!binding.worktree) continue;
+    const item = { ...binding.worktree, session_name: binding.session_name };
+    const duplicate = includeAll && items.find(candidate => sameTreePath(candidate.path, item.path));
+    if (duplicate) {
+      if (!duplicate.base_commit) duplicate.base_commit = item.base_commit;
+    } else items.push(item);
+  }
+  for (const tree of current?.trees.slice(includeAll ? 0 : 1) ?? []) {
+    if ((!includeAll && !bridgeBranch.test(tree.branch ?? "")) || items.some(item => sameTreePath(item.path, tree.path))) continue;
     items.push({ path: tree.path, branch: tree.branch, repo_root: current.repoRoot, base_commit: null, session_name: null });
   }
   const repositories = new Map(current ? [[current.repoRoot, current]] : []);
@@ -259,11 +287,11 @@ export async function worktreeOverview(directory, bindings, readOccupancy) {
       repositories.set(item.repo_root, await repository(item.repo_root).catch(error => ({ error })));
     }
     const key = JSON.stringify([item.repo_root, item.path, item.base_commit]);
-    if (!summaries.has(key)) summaries.set(key, await summarizeWorktree(item, repositories.get(item.repo_root)));
+    if (!summaries.has(key)) summaries.set(key, await summarizeWorktree(item, repositories.get(item.repo_root), includeAll));
     const summary = summaries.get(key);
     worktrees.push({ ...summary, session_name: item.session_name, cleanup_blockers: [...summary.cleanup_blockers] });
   }
-  const addUsage = worktreeUsage(directory, readOccupancy(), bindings);
+  const addUsage = worktreeUsage(directory, readOccupancy(), bindings, includeAll);
   return {
     worktrees: worktrees.map(addUsage),
     ...(!current && { worktrees_note: note ?? "The workspace is outside a Git repository. Only bound worktrees are listed." }),

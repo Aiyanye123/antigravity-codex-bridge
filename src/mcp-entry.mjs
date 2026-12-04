@@ -262,6 +262,8 @@ function createTask(id, owner, sessionName, prompt, target, explicitNewChat, pen
       saveBinding(database, owner, sessionName, target.threadId, null, target.directory, worktree, savedMode);
     } else if (!explicitNewChat && (binding?.thread_id ?? null) !== target.threadId) {
       throw new Error("The binding changed before dispatch. Verify the target chat.");
+    } else if (target.threadId && binding.execution_mode !== target.savedMode) {
+      throw new Error("The target session's execution mode changed before dispatch. Verify the mode and retry.");
     }
     if (binding?.pending_task_id) {
       const pending = taskById(owner, binding.pending_task_id);
@@ -566,7 +568,8 @@ server.registerTool("submit", {
   const boundWorktree = boundThread ? await inspectWorktree(boundThread.directory) : null;
   const actualWorkspace = boundThread?.directory ??
     (threadId ? await readDispatchWorkspace(threadId, binding.workspace, mode) : worktree?.path ?? workspace);
-  const target = { directory: actualWorkspace, threadId, worktree, mode, requestedMode, bindSession: Boolean(bindThreadId), boundWorktree };
+  const target = { directory: actualWorkspace, threadId, worktree, mode, requestedMode,
+    bindSession: Boolean(bindThreadId), boundWorktree, savedMode: binding?.execution_mode };
   const task = createTask(id, owner, sessionName, prompt, target, newChat, binding?.pending_task_id);
   if (task.pending) {
     return reportStatus(task.pending, null, {

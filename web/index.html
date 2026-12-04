@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>桥接控制台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="sessions-icon" viewBox="0 0 24 24"><path d="M8 5H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1v3l4-3h5a2 2 0 0 0 2-2v-1M10 4h9a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-2l-3 2v-2h-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/></symbol>
+    <symbol id="library-icon" viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="12" rx="2"/><path d="M6 6h12M8 3h8M9 14h6"/></symbol>
+    <symbol id="trees-icon" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10m12-9a7 7 0 0 1-7 7H6"/></symbol>
+    <symbol id="models-icon" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></symbol>
+    <symbol id="panel-icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14"/></symbol>
+    <symbol id="sidebar-icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14"/></symbol>
+    <symbol id="search-icon" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="5.8"/><path d="m15 15 4 4"/></symbol>
+    <symbol id="refresh-icon" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-5L3 9m0-5v5h5m-4 4a8 8 0 0 0 14 5l3-3m0 5v-5h-5"/></symbol>
+    <symbol id="auto-icon" viewBox="0 0 24 24"><path d="M19.5 8a8 8 0 1 0 .1 8M20 4v5h-5m-3-2v5l3 2"/></symbol>
+    <symbol id="chevron-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="down-icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="terminal-icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+    <symbol id="folder-icon" viewBox="0 0 24 24"><path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="close-icon" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="file-icon" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></symbol>
+    <symbol id="link-icon" viewBox="0 0 24 24"><path d="M10 13a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2m2 6a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2"/></symbol>
+    <symbol id="code-icon" viewBox="0 0 24 24"><path d="m8 6-5 6 5 6m8-12 5 6-5 6m-3-13-2 14"/></symbol>
+    <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="check-icon" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  </svg>
+  <div id="shell" class="shell">
+    <nav class="rail" aria-label="控制台视图">
+      <div class="rail-head"><button class="icon-button" type="button" data-view="sessions" aria-label="会话与时间线" title="会话与时间线" aria-pressed="true"><svg><use href="#sessions-icon"/></svg></button></div>
+      <button class="icon-button" type="button" data-view="threads" aria-label="Codex 会话库" title="Codex 会话库" aria-pressed="false"><svg><use href="#library-icon"/></svg></button>
+      <button class="icon-button" type="button" data-view="trees" aria-label="工作树状态" title="工作树状态" aria-pressed="false"><svg><use href="#trees-icon"/></svg></button>
+      <button class="icon-button" type="button" data-view="models" aria-label="模型目录" title="模型目录" aria-pressed="false"><svg><use href="#models-icon"/></svg></button>
+    </nav>
+    <aside class="sidebar" id="sidebar" aria-label="结果列表">
+      <div class="sidebar-head">
+        <h2 id="sidebar-title">会话与时间线</h2>
+        <button class="icon-button" type="button" id="search-toggle" aria-label="筛选列表" title="筛选列表" aria-controls="filter" aria-expanded="false"><svg><use href="#search-icon"/></svg></button>
+      </div>
+      <input id="filter" type="search" placeholder="筛选当前列表" aria-label="筛选当前列表" hidden>
+      <div id="sidebar-options"></div>
+      <div class="sidebar-list" id="sidebar-list"></div>
+    </aside>
+    <div class="splitter" id="sidebar-splitter" role="separator" aria-label="调整会话栏宽度" aria-controls="sidebar" aria-orientation="vertical" tabindex="0" title="拖动调整会话栏宽度，双击恢复"></div>
+    <main class="canvas" id="canvas">
+      <header class="topbar">
+        <button class="icon-button" type="button" id="sidebar-toggle" aria-label="打开或折叠列表" title="打开或折叠列表" aria-controls="sidebar"><svg><use href="#sidebar-icon"/></svg></button>
+        <div class="topbar-title">
+          <h1 id="view-title">桥接控制台</h1>
+          <span id="view-mode" class="badge" hidden></span>
+          <span id="view-status" hidden></span>
+        </div>
+        <button class="icon-button" type="button" id="refresh" aria-label="刷新" title="刷新"><svg><use href="#refresh-icon"/></svg></button>
+        <button class="icon-button" type="button" id="auto" aria-label="开启自动刷新" aria-pressed="false" title="开启自动刷新"><svg><use href="#auto-icon"/></svg></button>
+        <button class="changes-button" type="button" id="changes" aria-label="查看文件改动" title="查看文件改动" aria-controls="evidence" hidden><svg><use href="#trees-icon"/></svg><span id="changes-count"></span></button>
+        <button class="icon-button" type="button" id="evidence-toggle" aria-label="查看证据" title="查看证据" aria-controls="evidence" aria-expanded="false"><svg><use href="#panel-icon"/></svg></button>
+      </header>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <div id="stage" class="stage" tabindex="0"></div>
+      <footer id="controls" class="controls" hidden>
+        <div class="control-context" id="control-context"></div>
+        <div class="control-row">
+          <span class="control-state" id="control-state"></span>
+          <div class="control-actions">
+            <div class="segment" id="mode-switch" role="group" aria-label="执行模式">
+              <button type="button" data-mode="app" aria-pressed="false">App</button>
+              <button type="button" data-mode="cli" aria-pressed="false">CLI</button>
+            </div>
+            <button class="button" type="button" id="bind-session">更换绑定</button>
+            <button class="button danger" type="button" id="unbind-session">解绑</button>
+          </div>
+        </div>
+      </footer>
+    </main>
+    <div class="splitter" id="evidence-splitter" role="separator" aria-label="调整证据栏宽度" aria-controls="evidence" aria-orientation="vertical" tabindex="0" title="拖动调整证据栏宽度，双击恢复"></div>
+    <aside class="evidence" id="evidence" aria-label="证据与文件" inert>
+      <header class="evidence-head">
+        <h2>证据与文件</h2>
+        <button class="icon-button" type="button" id="evidence-close" aria-label="收起证据" title="收起证据"><svg><use href="#close-icon"/></svg></button>
+      </header>
+      <div id="evidence-body" class="evidence-body"></div>
+    </aside>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-header">
+      <h2 id="dialog-title"></h2>
+      <button class="icon-button" type="button" id="dialog-close" aria-label="关闭窗口"><svg><use href="#close-icon"/></svg></button>
+    </div>
+    <div id="dialog-body"></div>
+  </dialog>
+</body>
+</html>

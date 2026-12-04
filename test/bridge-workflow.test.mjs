@@ -1352,6 +1352,50 @@ test("MCP submit binds and dispatches once without replacing other bindings or d
   }
 });
 
+test("ordinary MCP submit rejects a binding mode changed before task insertion", async () => {
+  const statePath = path.join(scratch, "submit-mode-race.sqlite");
+  const threadId = randomUUID();
+  const db = core.openDatabase(statePath);
+  core.saveBinding(db, "owner", "default", threadId, null, scratch, null, "app");
+  const program = `
+    const assert = require("node:assert/strict");
+    const { DatabaseSync } = require("node:sqlite");
+    const core = require("./core.cjs");
+    const { workspace, statePath, threadId } = ${JSON.stringify({ workspace: scratch, statePath, threadId })};
+    let switched = false;
+    core.CodexReader = class {
+      close() {}
+      async read(method, params) {
+        assert.equal(method, "thread/read");
+        assert.equal(params.threadId, threadId);
+        if (!switched) {
+          const writer = new DatabaseSync(statePath);
+          core.transaction(writer, () => writer.prepare("UPDATE bindings SET execution_mode = 'cli' WHERE thread_id = ?").run(threadId));
+          writer.close();
+          switched = true;
+        }
+        return { thread: { id: threadId, cwd: workspace } };
+      }
+    };
+    core.queueTask = async () => assert.fail("the old App mode must not dispatch");
+    process.argv = ["node", "mcp", workspace, statePath, "mock-codex"];
+    require("./mcp.cjs");
+  `;
+  const client = new Client({ name: "submit-mode-race-test", version: "1" });
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
+    const result = await client.callTool({ name: "submit", arguments: { prompt: "ordinary dispatch" },
+      _meta: { "antigravity.google/root_conversation_id": "owner" } });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /execution mode changed before dispatch.*Verify the mode and retry/);
+    assert.equal(db.prepare("SELECT count(*) AS count FROM tasks").get().count, 0);
+    assert.equal(core.getBinding(db, "owner").execution_mode, "cli");
+  } finally {
+    await client.close();
+    db.close();
+  }
+});
+
 test("packaged MCP submits CLI overrides and native images with admission safeguards", async () => {
   const statePath = path.join(scratch, "direct-admission.sqlite");
   const workspace = path.join(scratch, "admission-workspace");

@@ -174,6 +174,18 @@ The bridge provides 14 MCP tools. `bind`, `unbind`, `submit`, `status`, `list_ta
 
 `dismiss`, `resume_draft`, `recent_replies`, `list_codex_models`, and `list_codex_threads` load on demand through Antigravity's local schema cache and `call_mcp_tool`. The other tools are loaded eagerly, and `watch` runs in the background. Rerun the installer for the same scope and restart Antigravity to pick up these settings.
 
+## Local web console
+
+Start the console from the bridge checkout and pass the workspace you want to inspect.
+
+```sh
+npm run console -- --workspace "/path/to/workspace" --open
+```
+
+The console reads the installed project or global MCP configuration, including custom database locations. Use `--scope project` or `--scope global` if both configurations point to different instances. You can also pass `--state-db <file> --codex <exe>` and optionally `--default-mode app|cli`. The server listens on `127.0.0.1` with a random port by default and prints a tokenized URL. Use `--port <port>` to select a port and Ctrl+C to stop the server.
+
+The console shows bridge tasks, Codex history, worktrees, Git diffs for recorded files, and the workspace model catalog. It can bind, rebind, unbind, or switch the execution mode of an idle session. Submit tasks and handle approvals through the bridge or Codex. Keep the launch URL private while the console is running.
+
 ## Completion, files, and local data
 
 - **Waiting and reporting.** While the Antigravity conversation is open, Gemini can wait for a reply in the background for up to an hour at a time. It checks the Codex reply against your request, follows up on gaps, and reports in the language you are using. It asks questions in that language and uses it for Codex task instructions unless you specify another. It can consult a document or a named result file when needed and follow up on routine work you already authorized. It will ask about scope changes, material decisions, or approvals in Codex App. If you exit Antigravity, resume the original conversation and say “Check the result.”

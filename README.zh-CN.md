@@ -174,6 +174,18 @@ App 和 CLI 模式任务的 `watch` 终态回执与 `status(report_mode: "summar
 
 `dismiss`、`resume_draft`、`recent_replies`、`list_codex_models`、`list_codex_threads` 通过 Antigravity 的本地 schema 缓存和 `call_mcp_tool` 按需加载。其余工具预加载，`watch` 继续在后台运行。已有安装可在原范围重跑安装器，再重启 Antigravity 加载新配置。
 
+## 本地 Web 控制台
+
+在桥接器目录中运行命令，指定要查看的工作区。
+
+```sh
+npm run console -- --workspace "/path/to/workspace" --open
+```
+
+控制台读取已安装的项目或全局 MCP 配置，支持配置中的自定义数据库位置。两处配置指向不同实例时，用 `--scope project` 或 `--scope global` 选择。也可以显式传入 `--state-db <文件> --codex <程序>`，并按需指定 `--default-mode app|cli`。服务只监听 `127.0.0.1`，默认使用随机端口，并在终端打印带令牌的链接。可用 `--port <端口>` 固定端口，按 Ctrl+C 关闭。
+
+控制台可查看桥接任务、Codex 历史、工作树、已记录文件的 Git 差异和当前工作区的模型目录。空闲会话可以绑定、改绑、解绑或切换执行模式。派单和审批仍由桥接器或 Codex 处理。服务运行期间请妥善保管启动链接。
+
 ## 完成通知、文件和本地数据
 
 - **等待与汇报。** 保持 Antigravity 对话打开，Gemini 会在后台等待任务结果，每次最多一小时。收到结果后，它会对照原需求核对 Codex 的回复、跟进遗漏，并沿用你当前使用的语言汇报。提问也用该语言，派发给 Codex 的任务正文默认沿用该语言，除非你另有指定。需要时可读取文档或明确提及的结果文件。常规且已授权的细节可以直接跟进。涉及范围变更、重要取舍或 Codex App 审批时，Gemini 会请你处理。退出 Antigravity 后，可恢复原对话并说「查结果」。
