@@ -7,7 +7,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import core from "../core.cjs";
 import {
-  assertNoDirectWriter, bindingStatus, clearExpiredReports, dismissTask, dispatchLeaseMs, latestTasksBySession, listTasks, ongoing,
+  ambiguousTaskMatchDetail, assertNoDirectWriter, bindingStatus, clearExpiredReports, dismissTask, dispatchLeaseMs, latestTasksBySession, listTasks, ongoing,
   refreshTask, releaseAbandonedWriter, taskIdsForTurn, validateFollowUp, waitingForUser, worktreeOccupancy,
 } from "./task-state.mjs";
 import { excerpt, parseOutcome, receiptInstruction, recentReplies, reportFields } from "./receipt.mjs";
@@ -42,27 +42,27 @@ const directRuns = new Map();
 const taskChanges = new EventEmitter();
 let stopping = false;
 let shutdown;
-const appTakeover = "该 Codex 会话正被其他进程占用，任务已自动转入 App 队列，沿用该会话的沙箱和审批设置。";
+const appTakeover = "Another process is using this Codex chat. The task moved to the App queue and will use the chat's sandbox and approval settings.";
 const completedWatches = new Map();
 const completedWatchLimit = 1024;
 const inlineReportByteLimit = 12_288;
 const inlineReportJsonByteLimit = 14_336;
 const codexTerminalStates = new Set(["reported", "no_report", "failed", "interrupted"]);
 const sessionNameParam = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/).optional()
-  .describe("目标并行会话名。省略时使用 default。");
+  .describe("Parallel session name. Defaults to default.");
 const evidenceModeParam = z.enum(["compact", "full", "none"]).optional()
-  .describe("执行证据。compact 为精简证据，full 展开已保留的完整证据，none 省略证据。");
+  .describe("Execution evidence. compact gives a summary, full includes all retained evidence, and none omits it.");
 
 function conversationOwner(context) {
   const owner = context._meta?.["antigravity.google/root_conversation_id"];
   if (typeof owner !== "string" || !owner.trim() || owner.length > 200) {
-    throw new Error("Antigravity 未提供会话 ID。请使用支持 MCP 根会话元数据的 agy 1.4.4 或更新版本。");
+    throw new Error("Antigravity did not provide a conversation ID. Use agy 1.4.4 or later for MCP root conversation metadata.");
   }
   return owner;
 }
 
 function assertRunning() {
-  if (stopping) throw new Error("桥接正在关闭。");
+  if (stopping) throw new Error("The bridge is shutting down.");
 }
 
 function taskById(owner, id) {
@@ -71,8 +71,8 @@ function taskById(owner, id) {
 
 function taskInSession(owner, id, sessionName) {
   const task = taskById(owner, id);
-  if (!task) throw new Error("当前 Antigravity 对话没有这条桥接任务。");
-  if (task.session_name !== sessionName) throw new Error(`任务属于并行会话 ${task.session_name}，请指定该并行会话。`);
+  if (!task) throw new Error("This Antigravity conversation has no such bridge task.");
+  if (task.session_name !== sessionName) throw new Error(`This task belongs to session ${task.session_name}. Specify that session.`);
   return task;
 }
 
@@ -100,8 +100,8 @@ async function bindingOverview(owner, reconcileWriters = true) {
 
 function worktreeNotice(worktree) {
   if (!worktree) return null;
-  const branch = worktree.branch ? `（分支 ${worktree.branch}）` : "";
-  return `工作树已保留在 ${worktree.path}${branch}，请按需自行合并或清理。`;
+  const branch = worktree.branch ? ` (branch ${worktree.branch})` : "";
+  return `The worktree remains at ${worktree.path}${branch}. Merge or clean it up as needed.`;
 }
 
 function reply(data) {
@@ -136,7 +136,7 @@ function reportStatus(task, watchState, extra = {}, {
     ...(turnTaskIds.length > 1 && { shared_turn_task_ids: turnTaskIds }),
     ...reportFields(task.report, reportMode, outcome?.summary),
     ...(task.state === "reported" && task.report === null && {
-      report_note: "任务已完成。本地保存的完整回复已不可用。桥接会自动清理超过 30 天的完整回复。",
+      report_note: "The task completed. Its full reply is no longer available locally. The bridge clears full replies older than 30 days.",
     }),
     detail: task.detail && excerpt(task.detail, 500),
     created_at: task.created_at,
@@ -160,11 +160,11 @@ function reportStatus(task, watchState, extra = {}, {
     summary.report_truncated = true;
   }
   try {
-    if (!stateRoot) throw new Error("缺少报告状态目录。");
+    if (!stateRoot) throw new Error("The report state directory is missing.");
     return render({ ...summary, ...exportReport(database, stateRoot, task, outcome?.outcome) });
   } catch {
     return render({ ...summary, report_kind: summary.report_kind === "full" ? "summary" : summary.report_kind,
-      report_note: "无法导出全文文件，已返回摘要。请检查桥接受管报告目录后重试。" });
+      report_note: "Could not export the full reply. Check the managed reports directory and retry. The summary is available here." });
   }
 }
 
@@ -181,7 +181,7 @@ function completedWatch(task, signal, report) {
   if (previous && turnTaskIds.length > 1 && !upgradesReport) {
     return reportStatus(task, undefined, {
       shared_turn_reported_by: previous.taskId,
-      report_note: "同一 Codex 回合的结果已由其他等待通知返回，可查询任务查看完整回复。",
+      report_note: "Another watch already returned the result for this Codex turn. Query this task to read the full reply.",
     }, { turnTaskIds });
   }
 
@@ -196,7 +196,7 @@ function completedWatch(task, signal, report) {
 
 async function readThread(threadId) {
   const { thread } = await reader.read("thread/read", { threadId, includeTurns: false });
-  if (thread?.id !== threadId || !thread.cwd) throw new Error("找不到带本机工作目录的 Codex 会话。");
+  if (thread?.id !== threadId || !thread.cwd) throw new Error("Could not find a Codex chat with a local working directory.");
   return { directory: workspacePath(thread.cwd), name: thread.name ?? null };
 }
 
@@ -211,9 +211,9 @@ async function readDispatchWorkspace(threadId, savedWorkspace, mode) {
       catch { /* Report the unavailable directory with the recovery choices below. */ }
     }
     const hint = mode === "cli"
-      ? "没有可用的已绑定目录。请重新绑定可在本机 Codex CLI 读取的会话，或用 CLI 模式新开会话。"
-      : '如有 Codex App，请打开该会话后重试。仅用 CLI 时，可指定 execution_mode: "cli" 重试或新开会话。';
-    throw new Error(`未派发任务。Codex 无法读取绑定会话 ${threadId}（thread/read: thread not loaded）。${hint}`, { cause: error });
+      ? " No bound directory is available. Rebind to a chat the local Codex CLI can read, or start a new CLI chat."
+      : ' Open the chat in Codex App and retry. If you only use CLI, retry with execution_mode: "cli" or start a new chat.';
+    throw new Error(`Task not dispatched. Codex could not read bound chat ${threadId} (thread/read: thread not loaded).${hint}`, { cause: error });
   }
 }
 
@@ -227,20 +227,20 @@ function draftUri(directory, message) {
 }
 
 function prepareAppDraft(task) {
-  if (!task.draft_prompt) throw new Error("原草稿已不可用，请查看原任务。");
+  if (!task.draft_prompt) throw new Error("The original draft is unavailable. Check the original task.");
   const spec = decodeDraftSpec(task.draft_prompt);
   if (spec) return materializeDraftSpec(database, stateRoot, task, spec, draftUri);
   const uri = draftUri(task.workspace, task.draft_prompt);
-  if (uri.length > draftUriLimit) throw new Error(`原草稿链接超过 ${draftUriLimit} 字符，请核对原任务。`);
+  if (uri.length > draftUriLimit) throw new Error(`The original draft URL exceeds ${draftUriLimit} characters. Check the original task.`);
   return { uri };
 }
 
 function assertBindSlot(binding, threadId) {
   if (binding?.pending_task_id) {
-    throw new Error("目标并行会话已有待处理的首个任务。请先查询、恢复或明确放弃原任务，再绑定派发。");
+    throw new Error("The target session already has a pending first task. Check, resume, or explicitly dismiss it before binding and dispatching.");
   }
   if (binding?.thread_id && binding.thread_id !== threadId) {
-    throw new Error("目标并行会话已绑定到其他 Codex 会话。请先明确换绑或解绑，再派发。");
+    throw new Error("The target session is bound to another Codex chat. Explicitly rebind or unbind it before dispatching.");
   }
 }
 
@@ -254,14 +254,14 @@ function createTask(id, owner, sessionName, prompt, target, explicitNewChat, pen
       assertBindSlot(binding, target.threadId);
       const savedMode = binding?.thread_id ? binding.execution_mode : defaultMode;
       if (!target.requestedMode && savedMode !== target.mode) {
-        throw new Error("目标并行会话的执行模式在派发前发生了变化，请核对后重试。");
+        throw new Error("The target session's execution mode changed before dispatch. Verify the mode and retry.");
       }
       const previous = bindingWorktree(binding);
       const worktree = target.boundWorktree;
       if (worktree && previous && sameWorkspace(worktree.path, previous.path)) worktree.base_commit = previous.base_commit;
       saveBinding(database, owner, sessionName, target.threadId, null, target.directory, worktree, savedMode);
     } else if (!explicitNewChat && (binding?.thread_id ?? null) !== target.threadId) {
-      throw new Error("当前绑定在派发任务前发生了变化，请确认目标会话。");
+      throw new Error("The binding changed before dispatch. Verify the target chat.");
     }
     if (binding?.pending_task_id) {
       const pending = taskById(owner, binding.pending_task_id);
@@ -329,16 +329,16 @@ async function finishDirect(taskId, run) {
   const report = final && run.withoutAttachmentPaths(final);
   if (turn?.status === "completed") {
     state = report?.trim() ? "reported" : "no_report";
-    if (state === "no_report") detail = "Codex 回合已完成，记录中没有最终文字回复。";
-    if (unsettledTools) detail = [detail, "收尾窗口内仍有工具项未返回结果。"].filter(Boolean).join(" ");
+    if (state === "no_report") detail = "The Codex turn completed without a final text reply in its history.";
+    if (unsettledTools) detail = [detail, "Some tool calls had no result when the finalization window ended."].filter(Boolean).join(" ");
   } else if (turn?.status === "interrupted") {
     state = "interrupted";
-    detail = "Codex 回合已中止。";
+    detail = "The Codex turn was interrupted.";
   } else if (turn?.status === "failed") {
     state = "failed";
-    detail = run.describeFailure(turn.error?.message ?? "Codex 回合失败。");
+    detail = run.describeFailure(turn.error?.message ?? "The Codex turn failed.");
   } else {
-    detail = `CLI 模式未收到最终状态：${run.describeFailure(error?.message ?? "未知错误")} 请核对原任务，避免重复派发任务。`;
+    detail = `CLI mode received no final status: ${run.describeFailure(error?.message ?? "unknown error")} Check the original task before dispatching again.`;
   }
   try {
     database.prepare(`
@@ -354,13 +354,13 @@ async function finishDirect(taskId, run) {
       directRuns.delete(taskId);
       taskChanges.emit(taskId);
     } else {
-      recordUnconfirmedDirect(taskId, run, "无法确认占用该会话的 Codex CLI 进程已退出。");
+      recordUnconfirmedDirect(taskId, run, "Could not confirm that the Codex CLI process using this chat exited.");
     }
   }
 }
 
 function recordUnconfirmedDirect(taskId, run, reason) {
-  const detail = `${reason} 请先退出正在占用该会话的桥接进程，再查询原任务，避免重复派发任务。`;
+  const detail = `${reason} Exit the bridge process using this chat, then check the original task before dispatching again.`;
   database.prepare(`
     UPDATE tasks SET state = 'dispatch_unknown', detail = ?, tool_results_json = ?, dispatch_deadline = NULL, approvals_json = NULL
     WHERE id = ? AND writer_pid = ?
@@ -403,19 +403,19 @@ async function launchDirect(owner, sessionName, task, target, { sandbox, approva
     return "started";
   } catch (error) {
     if (run && !await run.close()) {
-      recordUnconfirmedDirect(task.id, run, "无法确认占用该会话的 Codex CLI 进程已退出。");
+      recordUnconfirmedDirect(task.id, run, "Could not confirm that the Codex CLI process using this chat exited.");
       return "failed";
     }
-    const source = error.method ? `（${error.method} ${error.code}）` : "";
+    const source = error.method ? ` (${error.method} ${error.code})` : "";
     const reason = run ? run.describeFailure(error.message) : error.message;
     if (run?.turnRequested && !run.rejectedBeforeAcceptance(error)) {
-      recordUnconfirmedDirect(task.id, run, `CLI 模式任务发送状态未确认${source}：${reason}`);
+      recordUnconfirmedDirect(task.id, run, `CLI task delivery is unconfirmed${source}: ${reason}`);
       return "failed";
     }
     directRuns.delete(task.id);
     if (!stopping && target.threadId && threadHasActiveWriter(error)) {
       if (hasDirectOverrides) {
-        failBeforeDispatch(owner, sessionName, task, '该 Codex 会话正被其他进程占用。此任务含 CLI 专属选项或图片附件，未加入 App 队列。请等待会话空闲后重试。若要改用 App 模式，请先确认可以去掉这些选项和附件，再指定 execution_mode: "app"。');
+        failBeforeDispatch(owner, sessionName, task, 'Another process is using this Codex chat. The App queue did not receive this task because it has CLI-only options or images. Wait for the chat to be available, or confirm those options and images can be omitted before using execution_mode: "app".');
         taskChanges.emit(task.id);
         return "failed";
       }
@@ -425,7 +425,7 @@ async function launchDirect(owner, sessionName, task, target, { sandbox, approva
       });
       return "fallback";
     }
-    failBeforeDispatch(owner, sessionName, task, `CLI 模式未派发任务${source}：${reason}`);
+    failBeforeDispatch(owner, sessionName, task, `CLI task not dispatched${source}: ${reason}`);
     taskChanges.emit(task.id);
     return "failed";
   }
@@ -450,7 +450,7 @@ async function waitForResult(owner, taskId, waitSeconds, interval, signal) {
   do {
     signal.throwIfAborted();
     let task = taskById(owner, taskId);
-    if (!task) throw new Error("当前 Antigravity 对话没有这条桥接任务。");
+    if (!task) throw new Error("This Antigravity conversation has no such bridge task.");
     if (releaseAbandonedWriter(database, task)) task = taskById(owner, taskId);
     if (waitingForUser.has(task.state)) return task;
     if (task.writer_pid) {
@@ -476,7 +476,7 @@ async function waitForResult(owner, taskId, waitSeconds, interval, signal) {
 }
 
 server.registerTool("bind", {
-  description: "将用户明确给出的本机 Codex 会话深链接或 UUID 绑定到当前 Antigravity 对话。只查询会话与目录，不派发任务。",
+  description: "Bind a local Codex chat by link or UUID explicitly supplied by the user. Look up the chat and its directory without dispatching a task.",
   inputSchema: { session: z.string().min(1).max(200), session_name: sessionNameParam },
 }, async ({ session, session_name: sessionName = defaultSession }, context) => {
   const owner = conversationOwner(context);
@@ -498,7 +498,7 @@ server.registerTool("bind", {
 });
 
 server.registerTool("unbind", {
-  description: "当用户说“取消绑定”或“解绑”时，清除当前 Antigravity 对话的 Codex 目标和待绑定请求。已发出的任务仍可查询。",
+  description: "When the user asks to unbind, clear the Codex target and pending binding for this Antigravity conversation. Dispatched tasks remain available.",
   inputSchema: { session_name: sessionNameParam },
 }, async ({ session_name: sessionName = defaultSession }, context) => {
   assertRunning();
@@ -514,26 +514,26 @@ server.registerTool("unbind", {
     previous_thread_id: binding?.thread_id ?? null,
     worktree,
     worktree_note: worktreeNotice(worktree),
-    detail: binding ? "已取消目标并行会话的 Codex 绑定。" : "目标并行会话没有绑定 Codex 会话。",
+    detail: binding ? "The target session's Codex binding was removed." : "The target session has no Codex binding.",
   });
 });
 
 server.registerTool("submit", {
-  description: `向目标并行会话派发任务。新会话的默认模式为 ${defaultMode}。app 使用 Codex App 模式，为新会话打开 App 草稿，将已有会话的任务加入 App 队列。cli 使用 Codex CLI 模式启动回合。已有绑定沿用保存的模式，直到显式切换或自动转入 App 队列。新会话可用 worktree 隔离。`,
+  description: `Dispatch to the target parallel session. New chats default to ${defaultMode}. app opens a draft for a new chat or queues the task in an existing chat. cli starts a Codex CLI turn. Existing bindings keep their saved mode until explicitly changed or moved to the App queue. Use worktree to isolate a new chat.`,
   inputSchema: {
     prompt: z.string().trim().min(1).max(12000),
     new_chat: z.boolean().optional(),
     session_name: sessionNameParam,
-    bind_session: z.string().min(1).max(200).optional().describe("用户明确要求绑定并派发时，传目标 Codex 会话深链接或 UUID。仅用于空槽位或相同目标。"),
-    worktree: z.boolean().optional().describe("为新会话创建独立 Git 工作树。"),
+    bind_session: z.string().min(1).max(200).optional().describe("Codex chat link or UUID when the user explicitly asks to bind and dispatch. The session must be empty or already bound to that chat."),
+    worktree: z.boolean().optional().describe("Create a separate Git worktree for a new chat."),
     execution_mode: z.enum(["app", "cli"]).optional(),
-    sandbox: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional().describe("CLI 模式的沙箱覆盖，省略时沿用 Codex 配置。"),
-    approval_policy: z.enum(["never", "on-request", "untrusted"]).optional().describe("CLI 模式的审批策略覆盖。"),
-    model: z.string().trim().min(1).optional().describe("CLI 模式的模型标识，按工作区或已有会话的实际提供商核对。"),
-    effort: z.string().trim().min(1).optional().describe("CLI 模式的推理强度，必须受目标模型支持。"),
-    persist_thread_settings: z.boolean().default(false).describe("仅在用户明确同意时设为 true，允许覆盖已有绑定会话后续回合的默认模型或推理强度。"),
-    image_paths: z.array(z.string().min(1)).max(4).optional().describe("CLI 模式图片附件的本机绝对路径，支持 PNG、JPEG、WebP，每张最多 10 MiB。"),
-    follow_up_task_id: z.string().uuid().optional().describe("跟进任务时传原任务 ID，以核对目标会话。"),
+    sandbox: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional().describe("CLI sandbox override. Defaults to the Codex configuration."),
+    approval_policy: z.enum(["never", "on-request", "untrusted"]).optional().describe("CLI approval policy override."),
+    model: z.string().trim().min(1).optional().describe("CLI model ID. Checked against the workspace or existing chat's provider."),
+    effort: z.string().trim().min(1).optional().describe("CLI reasoning effort. The target model must support it."),
+    persist_thread_settings: z.boolean().default(false).describe("Set to true only with the user's explicit consent. Allows changes to the default model or reasoning effort for later turns in an existing chat."),
+    image_paths: z.array(z.string().min(1)).max(4).optional().describe("Absolute local image paths for CLI mode. PNG, JPEG, or WebP, up to 10 MiB each."),
+    follow_up_task_id: z.string().uuid().optional().describe("Original task ID for verifying the target chat before a follow-up."),
   },
 }, async ({
   prompt, new_chat: newChat, session_name: sessionName = defaultSession, bind_session: bindSession, worktree: isolated,
@@ -544,20 +544,20 @@ server.registerTool("submit", {
   const owner = conversationOwner(context);
   const binding = getBinding(database, owner, sessionName);
   if (bindSession && (newChat || isolated || followUpTaskId)) {
-    throw new Error("bind_session 与 new_chat: true、worktree: true、follow_up_task_id 互斥。");
+    throw new Error("bind_session cannot be combined with new_chat: true, worktree: true, or follow_up_task_id.");
   }
   const bindThreadId = bindSession ? threadIdFrom(bindSession) : null;
   if (bindThreadId) assertBindSlot(binding, bindThreadId);
   let threadId = newChat ? null : bindThreadId ?? binding?.thread_id ?? null;
   if (followUpTaskId) threadId = validateFollowUp(database, owner, followUpTaskId, newChat, sessionName);
-  if (threadId && isolated) throw new Error("只能为新会话创建工作树。请选择未绑定的并行会话或明确另开会话。");
+  if (threadId && isolated) throw new Error("Worktrees require a new chat. Choose an unbound parallel session or explicitly start a new chat.");
   const mode = requestedMode ?? (threadId && binding?.thread_id ? binding.execution_mode : defaultMode);
   const hasDirectOverrides = Boolean(sandbox || approvalPolicy || model || effort || imagePaths.length);
   if (mode === "app" && (hasDirectOverrides || persistThreadSettings)) {
-    throw new Error('App 模式不接受 CLI 专属选项或图片附件。请指定 execution_mode: "cli"。');
+    throw new Error('App mode does not accept CLI-only options or image attachments. Use execution_mode: "cli".');
   }
   if (threadId && (model || effort) && !persistThreadSettings) {
-    throw new Error("未派发任务。指定模型或推理强度会改变已绑定会话后续回合的默认设置。请新开独立的并行会话，或在用户明确同意后传 persist_thread_settings: true。");
+    throw new Error("Task not dispatched. Specifying a model or reasoning effort would change defaults for later turns in this chat. Start a separate chat or set persist_thread_settings: true after the user explicitly consents.");
   }
   if (imagePaths.length) await validateImagePaths(imagePaths);
   const id = randomUUID();
@@ -571,12 +571,12 @@ server.registerTool("submit", {
   if (task.pending) {
     return reportStatus(task.pending, null, {
       new_task_dispatched: false,
-      detail: "未派发新任务。该并行会话的首个任务尚未结束，请查询、恢复或放弃原任务。"
-        + (task.pending.detail ?? ""),
+      detail: "No new task was dispatched. The session's first task is still pending. Check, resume, or dismiss it."
+        + (task.pending.detail ? ` ${task.pending.detail}` : ""),
     });
   }
   let state = threadId ? "queued" : "awaiting_send";
-  let detail = threadId ? "已入队，等待 Codex App 领取。" : "请在 Codex App 审核预填任务并点发送。";
+  let detail = threadId ? "Queued for Codex App." : "Review the prefilled task in Codex App and click Send.";
   let environment = {};
   let draftSpec = {};
   activeDispatches.add(task.id);
@@ -586,16 +586,16 @@ server.registerTool("submit", {
         await addWorktree(worktree);
         environment = await worktreeEnvironment(worktree);
         if (getBinding(database, owner, sessionName)?.pending_task_id !== task.id) {
-          throw new Error("并行会话在创建工作树期间已变更，未派发任务。");
+          throw new Error("The parallel session changed while creating the worktree. The task was not dispatched.");
         }
       } catch (error) {
-        const failure = `${error.message} 工作树目标路径为 ${worktree.path}（分支 ${worktree.branch}）。`;
+        const failure = `${error.message} Worktree target: ${worktree.path} (branch ${worktree.branch}).`;
         failBeforeDispatch(owner, sessionName, task, failure);
         return reportStatus(taskById(owner, task.id), null, { new_task_dispatched: false, worktree, detail: failure });
       }
     }
     if (stopping) {
-      failBeforeDispatch(owner, sessionName, task, "桥接正在关闭，未派发任务。");
+      failBeforeDispatch(owner, sessionName, task, "The bridge is shutting down. The task was not dispatched.");
       return reportStatus(taskById(owner, task.id), null, { new_task_dispatched: false, ...(worktree && { worktree }), ...environment });
     }
     if (mode === "cli") {
@@ -609,7 +609,7 @@ server.registerTool("submit", {
     }
     if (threadId) await queueTask(codex, actualWorkspace, threadId, task.message);
     else {
-      if (getBinding(database, owner, sessionName)?.pending_task_id !== task.id) throw new Error("并行会话已变更，未打开 App 草稿。");
+      if (getBinding(database, owner, sessionName)?.pending_task_id !== task.id) throw new Error("The parallel session changed. The App draft was not opened.");
       const { uri, ...fields } = prepareAppDraft(taskById(owner, task.id));
       draftSpec = fields;
       await startDesktop(uri);
@@ -617,7 +617,7 @@ server.registerTool("submit", {
   } catch (error) {
     const queueDidNotStart = bindThreadId && error.syscall === `spawn ${codex}`;
     if (queueDidNotStart || (!threadId && error.code !== "APP_OPEN_UNCONFIRMED")) {
-      const failure = queueDidNotStart ? `未启动 Codex App 队列（${error.code}）。已保留会话绑定。` : error.message;
+      const failure = queueDidNotStart ? `Could not start the Codex App queue (${error.code}). The chat binding was kept.` : error.message;
       failBeforeDispatch(owner, sessionName, task, failure);
       taskChanges.emit(task.id);
       return reportStatus(taskById(owner, task.id), null, {
@@ -628,8 +628,8 @@ server.registerTool("submit", {
     detail = error.message;
     if (threadId) {
       const stderr = error.stderr?.replace(/codex:\/\/[^\s"'<>]+/gi, "[Codex URL redacted]").trim().slice(0, 500);
-      const reason = error.killed ? "本机调度超时" : stderr || error.code || "进程返回错误";
-      detail = `队列投递未确认：${reason}。请先查看原任务，避免重复派发任务。`;
+      const reason = error.killed ? "Local dispatch timed out" : stderr || error.code || "The process returned an error";
+      detail = `Queue delivery is unconfirmed. ${reason}. Check the original task before dispatching again.`;
     }
   } finally {
     activeDispatches.delete(task.id);
@@ -650,14 +650,14 @@ function directProgress(task) {
 }
 
 server.registerTool("status", {
-  description: "查询当前 Antigravity 任务状态。include_progress=true 查看本进程中的 CLI 进度快照。report_mode=summary 查看结果摘要，full 查看完整回复或报告文件。可等待至多 25 秒。",
+  description: "Check a task in this Antigravity conversation. include_progress=true includes the CLI progress snapshot from this process. report_mode=summary gives a summary and full gives the full reply or a report file. Waits up to 25 seconds.",
   inputSchema: {
     task_id: z.string().uuid().optional(),
     session_name: sessionNameParam,
     wait_seconds: z.number().int().min(0).max(25).optional(),
     report_mode: z.enum(["none", "summary", "full"]).optional(),
     evidence_mode: evidenceModeParam,
-    include_bindings: z.boolean().optional().describe("附带全部并行会话的绑定总览和当前绑定目录。未指定 task_id 时默认开启。"),
+    include_bindings: z.boolean().optional().describe("Include all parallel session bindings and the current binding's directory. On by default when task_id is omitted."),
     include_progress: z.boolean().optional(),
   },
 }, async ({
@@ -680,7 +680,7 @@ server.registerTool("status", {
       ...binding,
       ...(includeBindings && { bindings: await bindingOverview(owner) }),
       new_chat_workspace: workspace,
-      detail: "目标并行会话还没有任务。",
+      detail: "The target session has no tasks yet.",
       ...(includeProgress && { progress: { available: false, reason: "no_task" } }),
     });
   }
@@ -697,7 +697,7 @@ server.registerTool("status", {
 });
 
 server.registerTool("list_tasks", {
-  description: "列出近期任务及各绑定的最新任务概览。all_sessions=true 汇总所有并行会话，include_worktrees=true 只读查看工作树验收和清理体检。",
+  description: "List recent tasks and the latest task per binding. all_sessions=true includes all parallel sessions. include_worktrees=true adds read-only worktree and cleanup checks.",
   inputSchema: {
     limit: z.number().int().min(1).max(100).default(10),
     session_name: sessionNameParam,
@@ -706,7 +706,7 @@ server.registerTool("list_tasks", {
   },
 }, async ({ limit, session_name: sessionName, all_sessions: allSessions = false, include_worktrees: includeWorktrees = false }, context) => {
   const owner = conversationOwner(context);
-  if (allSessions && sessionName !== undefined) throw new Error("all_sessions: true 与 session_name 互斥，请只指定其中一个。");
+  if (allSessions && sessionName !== undefined) throw new Error("all_sessions: true cannot be combined with session_name.");
   const bindings = await bindingOverview(owner, !includeWorktrees);
   const tasks = listTasks(database, owner, limit, allSessions ? null : sessionName);
   const worktrees = includeWorktrees ? await worktreeOverview(workspace, bindings, () => worktreeOccupancy(database)) : {};
@@ -714,21 +714,21 @@ server.registerTool("list_tasks", {
 });
 
 server.registerTool("recent_replies", {
-  description: "按需查看当前 Antigravity 对话已绑定的 Codex 会话中最近的最终回复，默认三条、最多六条；无需任务，不会续写会话。",
+  description: "Read recent final replies from the Codex chat bound to this Antigravity conversation. Defaults to three, up to six. No task is needed and the chat is not continued.",
   inputSchema: z.strictObject({ limit: z.number().int().min(1).max(6).optional(), session_name: sessionNameParam }),
   annotations: { readOnlyHint: true, openWorldHint: false },
 }, async ({ limit = 3, session_name: sessionName = defaultSession }, context) => {
   const owner = conversationOwner(context);
   const current = () => getBinding(database, owner, sessionName)?.thread_id;
   const threadId = current();
-  if (!threadId) throw new Error("请先绑定要回看的 Codex 会话。");
+  if (!threadId) throw new Error("Bind the Codex chat before reading its replies.");
   const replies = await recentReplies(reader, threadId, limit, context.signal);
-  if (current() !== threadId) throw new Error("读取时绑定已变化，请核对会话后重试。");
+  if (current() !== threadId) throw new Error("The binding changed during the read. Verify the chat and retry.");
   return textReply({ session_name: sessionName, thread_id: threadId, replies });
 });
 
 server.registerTool("list_codex_models", {
-  description: "只读查询当前工作区的 Codex 模型配置和目录。detail=full 可查看推理强度与服务档位的说明。",
+  description: "Read the Codex model settings and catalog for the current workspace. detail=full includes reasoning effort and service tier descriptions.",
   inputSchema: z.strictObject({
     cursor: z.string().optional(), limit: z.number().int().min(1).max(100).default(30),
     detail: z.enum(["compact", "full"]).default("compact"),
@@ -737,13 +737,13 @@ server.registerTool("list_codex_models", {
 }, async options => reply(await listCodexModels(reader, workspace, options)));
 
 server.registerTool("list_codex_threads", {
-  description: "从 Codex 本地状态索引只读列出当前工作区未归档的近期会话，按更新时间倒序。返回标题和绑定链接。",
+  description: "Read recent unarchived chats for the current workspace from the local Codex state index. Returns titles and binding links, newest updates first.",
   inputSchema: z.strictObject({ cursor: z.string().optional(), limit: z.number().int().min(1).max(30).default(10) }),
   annotations: { readOnlyHint: true, openWorldHint: false },
 }, async options => reply(await listCodexThreads(reader, workspace, options)));
 
 server.registerTool("dismiss", {
-  description: "用户明确要求放弃草稿或停止跟踪时使用。仅停止本地跟踪，不代表 Codex App 已撤回执行。",
+  description: "Use when the user explicitly asks to discard a draft or stop tracking. Stops local tracking. A dispatched task may still run in Codex App.",
   inputSchema: { task_id: z.string().uuid() },
 }, async ({ task_id: id }, context) => {
   assertRunning();
@@ -753,7 +753,7 @@ server.registerTool("dismiss", {
 });
 
 server.registerTool("resume_draft", {
-  description: "用户明确要求恢复未发送的首个任务时，在原目录重新打开带原标记的草稿，仍需手动发送。",
+  description: "When the user explicitly asks to resume an unsent first task, reopen its draft with the original marker and directory. The user still needs to send it.",
   inputSchema: { task_id: z.string().uuid(), session_name: sessionNameParam },
 }, async ({ task_id: id, session_name: sessionName = defaultSession }, context) => {
   const owner = conversationOwner(context);
@@ -762,13 +762,16 @@ server.registerTool("resume_draft", {
   assertRunning();
   const binding = getBinding(database, owner, sessionName);
   if (!["awaiting_send", "dispatch_unknown"].includes(task.state) || task.thread_id || binding?.pending_task_id !== id) {
-    throw new Error("只能恢复当前绑定中尚待发送的草稿。");
+    throw new Error("Only an unsent draft in the current binding can be resumed.");
   }
-  if (task.detail?.includes("无法唯一匹配")) throw new Error(task.detail);
-  if (!task.draft_prompt) throw new Error("旧版草稿没有保存正文。请在 App 发送原草稿，或放弃后重新派发任务。");
+  // A previously saved ambiguity may still have a localized detail.
+  if (task.detail === ambiguousTaskMatchDetail || task.detail?.includes("\u65e0\u6cd5\u552f\u4e00\u5339\u914d")) {
+    throw new Error(ambiguousTaskMatchDetail);
+  }
+  if (!task.draft_prompt) throw new Error("This older draft has no saved text. Send the original draft in Codex App, or dismiss it and dispatch a new task.");
   const { uri, ...draftSpec } = prepareAppDraft(task);
   let state = "awaiting_send";
-  let detail = "已重新打开原草稿，请只在一个窗口点击发送。";
+  let detail = "The original draft was reopened. Click Send in only one window.";
   try { await startDesktop(uri); }
   catch (error) {
     if (error.code !== "APP_OPEN_UNCONFIRMED") throw error;
@@ -792,16 +795,16 @@ function connectedDirectRun(task) {
 function activeDirectRun(owner, taskId) {
   assertRunning();
   const task = taskById(owner, taskId);
-  if (!task) throw new Error("当前 Antigravity 对话没有这条桥接任务。");
+  if (!task) throw new Error("This Antigravity conversation has no such bridge task.");
   const run = connectedDirectRun(task);
   if (!run) {
-    throw new Error("当前桥接没有这项任务正在运行的 CLI 回合。请先查询任务状态。");
+    throw new Error("This bridge has no running CLI turn for the task. Check the task status first.");
   }
   return run;
 }
 
 server.registerTool("steer", {
-  description: "按用户指示中途调整正在运行的 CLI 回合。不会另起一轮。",
+  description: "Adjust a running CLI turn at the user's direction without starting a new turn.",
   inputSchema: { task_id: z.string().uuid(), prompt: z.string().trim().min(1).max(12000) },
 }, async ({ task_id: taskId, prompt }, context) => {
   const run = activeDirectRun(conversationOwner(context), taskId);
@@ -810,7 +813,7 @@ server.registerTool("steer", {
 });
 
 server.registerTool("interrupt", {
-  description: "按用户要求中断正在运行的 CLI 回合，等待 Codex 确认最终状态。",
+  description: "Interrupt a running CLI turn at the user's request and wait for Codex to confirm the final status.",
   inputSchema: { task_id: z.string().uuid() },
 }, async ({ task_id: taskId }, context) => {
   const owner = conversationOwner(context);
@@ -827,7 +830,7 @@ server.registerTool("interrupt", {
 });
 
 server.registerTool("approve", {
-  description: "把用户对指定审批请求的明确决定传给原 CLI 回合。用户输入请求用 answer 与按问题 ID 给出的 answers。",
+  description: "Send the user's explicit decision for the specified request to the original CLI turn. For user input, use decision=answer and supply answers keyed by question ID.",
   inputSchema: {
     task_id: z.string().uuid(),
     request_id: z.union([z.string(), z.number().int()]),
@@ -842,7 +845,7 @@ server.registerTool("approve", {
 });
 
 server.registerTool("watch", {
-  description: "后台等待任务到达审批、用户输入或终态。回应后仍在执行时再调用。终态默认返回摘要，report_mode=full 返回完整回复或报告文件。",
+  description: "Wait in the background for approval, user input, or a final task state. Call again if execution continues after a response. Final states default to a summary. report_mode=full returns the full reply or a report file.",
   inputSchema: {
     task_id: z.string().uuid(), report_mode: z.enum(["summary", "full"]).optional(), evidence_mode: evidenceModeParam,
   },
@@ -851,7 +854,7 @@ server.registerTool("watch", {
 }, context) => {
   const owner = conversationOwner(context);
   const task = taskById(owner, taskId);
-  if (!task) throw new Error("当前 Antigravity 对话没有这条桥接任务。");
+  if (!task) throw new Error("This Antigravity conversation has no such bridge task.");
   const report = { reportMode, evidenceMode };
   if (!ongoing.has(task.state)) return completedWatch(task, context.signal, report);
   if (watching.has(taskId)) return reportStatus(task, "already_watching");

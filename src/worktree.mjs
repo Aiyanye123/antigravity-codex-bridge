@@ -44,7 +44,7 @@ async function repository(directory) {
 }
 
 function gitError(error) {
-  return error.killed ? "Git 命令超时" : (error.stderr?.trim() || error.message);
+  return error.killed ? "Git command timed out" : (error.stderr?.trim() || error.message);
 }
 
 export async function inspectWorktree(directory) {
@@ -52,23 +52,23 @@ export async function inspectWorktree(directory) {
     const repo = await repository(directory);
     if (!repo || sameWorkspace(repo.root, repo.repoRoot)) return null;
     const tree = repo.trees.find(tree => sameWorkspace(tree.path, repo.root));
-    if (!tree) throw new Error("Git 未列出当前工作树。");
+    if (!tree) throw new Error("Git did not list the current worktree.");
     return { repo_root: repo.repoRoot, path: repo.root, branch: tree.branch, base_commit: null };
   } catch (error) {
     if (error.code === "ENOENT" && error.path === "git") return null;
-    throw new Error(`无法检查工作树。 ${gitError(error)}`);
+    throw new Error(`Could not inspect the worktree. ${gitError(error)}`);
   }
 }
 
 export async function planWorktree(directory, id, sessionName) {
   try {
     const repo = await repository(directory);
-    if (!repo) throw new Error("当前工作目录不在 Git 仓库中。");
+    if (!repo) throw new Error("The workspace is outside a Git repository.");
     const parent = workspacePath(dirname(repo.repoRoot));
     const suffix = `${sessionName}-${id.replaceAll("-", "").slice(0, 8)}`;
     const path = join(parent, `${basename(repo.repoRoot).slice(0, 40)}-agy-${suffix}`);
     const candidate = lstatSync(path, { throwIfNoEntry: false });
-    if (candidate && !candidate.isDirectory()) throw new Error("工作树目标已存在且不是普通目录。");
+    if (candidate && !candidate.isDirectory()) throw new Error("A non-directory already occupies the worktree target.");
     const destination = candidate ? workspacePath(path) : path;
     const insideWorktree = repo.trees.some(tree => {
       const root = existsSync(tree.path) ? realpathSync.native(tree.path) : resolve(tree.path);
@@ -76,12 +76,12 @@ export async function planWorktree(directory, id, sessionName) {
       return offset !== ".." && !offset.startsWith(`..${sep}`) && !isAbsolute(offset);
     });
     if (insideWorktree) {
-      throw new Error("找不到仓库工作树之外的同级位置。");
+      throw new Error("No sibling location is available outside the repository worktrees.");
     }
     const baseCommit = (await git(repo.root, ["rev-parse", "--verify", "HEAD^{commit}"])).trim();
     return { repo_root: repo.repoRoot, path, branch: `agy/${suffix}`, base_commit: baseCommit };
   } catch (error) {
-    throw new Error(`无法准备工作树。 ${gitError(error)}`);
+    throw new Error(`Could not prepare the worktree. ${gitError(error)}`);
   }
 }
 
@@ -190,7 +190,7 @@ async function summarizeWorktree(item, repo) {
     else if (sameTreePath(item.path, repo.repoRoot)) blockers.push("main_worktree");
   } catch (error) {
     blockers.push("git_unconfirmed");
-    result.note = "部分工作树信息不可用，检查失败、超时或输出超限。";
+    result.note = "Some worktree information is unavailable. The checks failed, timed out, or exceeded the output limit.";
   }
   return result;
 }
@@ -243,7 +243,7 @@ export async function worktreeOverview(directory, bindings, readOccupancy) {
   let note;
   try { current = await repository(directory); }
   catch {
-    note = "无法读取当前仓库的 Git 工作树，结果仅包含已绑定的工作树。";
+    note = "Could not read the repository's Git worktrees. Only bound worktrees are listed.";
   }
   const items = bindings.filter(binding => binding.worktree)
     .map(binding => ({ ...binding.worktree, session_name: binding.session_name }));
@@ -266,7 +266,7 @@ export async function worktreeOverview(directory, bindings, readOccupancy) {
   const addUsage = worktreeUsage(directory, readOccupancy(), bindings);
   return {
     worktrees: worktrees.map(addUsage),
-    ...(!current && { worktrees_note: note ?? "当前工作目录不在 Git 仓库中，结果仅包含已绑定的工作树。" }),
+    ...(!current && { worktrees_note: note ?? "The workspace is outside a Git repository. Only bound worktrees are listed." }),
   };
 }
 
@@ -282,7 +282,7 @@ export async function worktreeEnvironment({ repo_root: source, path: target }) {
     const missing = candidates.filter(path => !tracked.some(entry => entry === path || entry.startsWith(`${path}/`)));
     return missing.length ? { worktree_environment: { missing_local_paths: missing } } : {};
   } catch {
-    return { worktree_environment: { note: "无法完成本地环境差异检查。" } };
+    return { worktree_environment: { note: "Could not check local environment differences." } };
   }
 }
 
@@ -292,6 +292,6 @@ export async function addWorktree(worktree) {
     await git(worktree.repo_root, ["-c", `core.hooksPath=${noHooks}`, "worktree", "add", "-b",
       worktree.branch, "--", worktree.path, worktree.base_commit]);
   } catch (error) {
-    throw new Error(`创建 Git 工作树失败。 ${gitError(error)}`);
+    throw new Error(`Could not create the Git worktree. ${gitError(error)}`);
   }
 }

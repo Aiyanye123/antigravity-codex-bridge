@@ -103,7 +103,7 @@ test("known turns poll without items and recover the same receipt as full histor
   await refreshTask(db, lightReader, task(), new Set());
   assert.deepEqual(newCalls.map(({ kind }) => kind), [...Array(4).fill("notLoaded"), "thread/items/list"]);
   assert.equal(task().state, "reported");
-  assert.equal(task().report, 'done [图片路径] "[图片路径]"');
+  assert.equal(task().report, 'done [image path] "[image path]"');
   assert.equal(task().report, legacy.task().report);
   assert.equal(task().tool_results_json, legacy.task().tool_results_json);
   const evidence = JSON.parse(task().tool_results_json);
@@ -213,7 +213,7 @@ test("orphaned first dispatch is recovered by its original marker", async (t) =>
   await refreshTask(db, reader, task(), new Set());
   assert.deepEqual(calls, ["thread/list", "thread/turns/list"]);
   assert.equal(task().state, "reported");
-  assert.equal(task().report, 'done [图片路径] "[图片路径]"');
+  assert.equal(task().report, 'done [image path] "[image path]"');
   assert.equal(task().turn_id, "found-turn");
   assert.equal(db.prepare("SELECT thread_id FROM bindings").get().thread_id, "found");
 });
@@ -227,7 +227,7 @@ test("unconfirmed dispatch uses only history and can later receive the original 
   } }, task(), new Set());
   assert.deepEqual(calls, ["thread/turns/list"]);
   assert.equal(task().state, "dispatch_unknown");
-  assert.match(task().detail, /投递未确认/);
+  assert.match(task().detail, /Delivery is unconfirmed/);
   await refreshTask(db, history([{ id: "late", status: "inProgress", items: [userMessage] }]), task(), new Set());
   assert.equal(task().state, "running");
   assert.equal(task().turn_id, "late");
@@ -268,10 +268,10 @@ test("follow-up requires the original owner and bound chat", (t) => {
   const { db, id } = fixture(t);
   saveBinding(db, "owner", "default", "thread-a", null, null, null);
   assert.equal(validateFollowUp(db, "owner", id, false), "thread-a");
-  assert.throws(() => validateFollowUp(db, "owner", id, true), /新开会话/);
-  assert.throws(() => validateFollowUp(db, "another-owner", id, false), /原任务/);
+  assert.throws(() => validateFollowUp(db, "owner", id, true), /cannot start a new chat/);
+  assert.throws(() => validateFollowUp(db, "another-owner", id, false), /The original task is missing/);
   saveBinding(db, "owner", "default", "thread-b", null, null, null);
-  assert.throws(() => validateFollowUp(db, "owner", id, false), /换绑或解绑/);
+  assert.throws(() => validateFollowUp(db, "owner", id, false), /original binding changed or was removed/);
   db.prepare("DELETE FROM bindings WHERE owner = 'owner'").run();
-  assert.throws(() => validateFollowUp(db, "owner", id, false), /换绑或解绑/);
+  assert.throws(() => validateFollowUp(db, "owner", id, false), /original binding changed or was removed/);
 });

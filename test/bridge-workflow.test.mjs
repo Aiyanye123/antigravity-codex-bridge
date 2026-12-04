@@ -14,7 +14,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import core from "../core.cjs";
 import { decodeDraftSpec, encodeDraftSpec, materializeDraftSpec } from "../src/draft-specs.mjs";
 import { outcomePrefixLimit, receiptInstruction } from "../src/receipt.mjs";
-import { bindingStatus, dismissTask, listTasks, readWithRetry, refreshTask } from "../src/task-state.mjs";
+import { ambiguousTaskMatchDetail, bindingStatus, dismissTask, listTasks, readWithRetry, refreshTask } from "../src/task-state.mjs";
 import { planWorktree, worktreeOverview } from "../src/worktree.mjs";
 
 const root = core.workspacePath(fileURLToPath(new URL("../", import.meta.url)));
@@ -57,9 +57,9 @@ test("App openers receive one URI and return safe, actionable failure details", 
   };
   const missing = Object.assign(new Error(privateDraftUri), { code: "ENOENT" });
   await assert.rejects(core.startDesktop(privateDraftUri, { platform: "linux", env: {}, spawnProcess: failure("error", [missing]) }),
-    error => /找不到 xdg-open.*execution_mode: "cli"/.test(error.message) && !error.message.includes("private-draft-body"));
+    error => /Cannot find xdg-open.*execution_mode: "cli"/.test(error.message) && !error.message.includes("private-draft-body"));
   await assert.rejects(core.startDesktop(privateDraftUri, { platform: "linux", env: {}, spawnProcess: failure("exit", [4, null]) }),
-    /图形会话.*execution_mode: "cli"/);
+    /desktop session.*execution_mode: "cli"/);
   const child = new EventEmitter();
   let unreferenced = false;
   child.unref = () => { unreferenced = true; };
@@ -218,7 +218,7 @@ test("MCP startup clears expired receipts without changing task history or bindi
     const status = await call("status", { task_id: oldestReported, report_mode: "full" });
     assert.equal(status.state, "reported");
     assert.equal(status.has_report, false);
-    assert.match(status.report_note, /已完成.*30 天/);
+    assert.match(status.report_note, /completed.*30 days/);
     assert.ok((await call("list_tasks", {})).tasks.some(task => task.task_id === oldestReported));
 
     const cleaned = new DatabaseSync(file);
@@ -355,7 +355,7 @@ test("startup deletes only expired managed Markdown and removes empty project bu
   const target = path.join(scratch, "prune-state");
   mkdirSync(target);
   const statePath = path.join(target, "bridge.sqlite");
-  const report = `AGY_SUMMARY_BEGIN\nReady.\nAGY_SUMMARY_END\n${"x".repeat(9000)}`;
+  const report = `AGY_SUMMARY_BEGIN\nReady.\nAGY_SUMMARY_END\n${"x".repeat(13_000)}`;
   const db = core.openDatabase(statePath);
   const tasks = Object.fromEntries(["old", "fresh", "active", "orphan", "recent-orphan", "linked-bucket"].map(name =>
     [name, saveReportFixture(db, path.join(scratch, name), report)]));
@@ -412,7 +412,7 @@ test("late history cannot revive a dismissed task or replace a newer pending bin
     const get = () => db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
     const stale = get();
     db.prepare("INSERT INTO bindings(owner,pending_task_id) VALUES ('owner',?)").run(id);
-    assert.throws(() => dismissTask(db, "other", id), /没有/);
+    assert.throws(() => dismissTask(db, "other", id), /no such bridge task/);
     dismissTask(db, "owner", id);
     const next = insertTask(db, "awaiting_send");
     db.prepare("UPDATE bindings SET pending_task_id = ? WHERE owner = 'owner'").run(next);
@@ -429,7 +429,7 @@ test("late history cannot revive a dismissed task or replace a newer pending bin
       dismissTask(db, "owner", other);
       const task = listTasks(db, "owner", 1)[0];
       assert.equal(task.state, "dismissed");
-      assert.match(task.detail, /不代表 Codex App 已撤回执行/);
+      assert.match(task.detail, /task may still run in Codex App/);
     }
   } finally { db.close(); }
 });
@@ -456,7 +456,7 @@ test("bounded history pages find a later thread and turn and report ambiguous ma
       return { data: [{ id: cursor ?? "first", preview: `[AGY Codex task: ${pending}]` }], nextCursor: cursor ? null : "second" };
     } }, row(), new Set());
     assert.equal(row().thread_id, null);
-    assert.match(row().detail, /无法唯一匹配/);
+    assert.match(row().detail, /Multiple Codex chats contain the same task marker/);
     let count = 0;
     await refreshTask(db, { async read() { return { data: [], nextCursor: String(++count) }; } }, row(), new Set());
     assert.equal(count, 5);
@@ -597,7 +597,7 @@ test("packaged MCP summarizes latest tasks across named sessions and releases ab
     assert.deepEqual(single.tasks.map(task => task.task_id), [pending, older]);
     const conflicting = await invoke("list_tasks", { all_sessions: true, session_name: "default" });
     assert.equal(conflicting.isError, true);
-    assert.match(conflicting.content[0].text, /all_sessions.*session_name.*互斥/);
+    assert.match(conflicting.content[0].text, /all_sessions.*cannot be combined with session_name/);
   } finally {
     await client.close();
     db.close();
@@ -726,7 +726,7 @@ test("packaged MCP lists workspace Codex models and indexed threads with bounded
     }] });
     await expectError(threads, { cwd: scratch }, /cwd/);
     await expectError(threads, { limit: 31 }, /limit/);
-    await expectError(threads, { cursor: "no-index" }, /Codex 状态索引.*state DB unavailable/);
+    await expectError(threads, { cursor: "no-index" }, /Codex state index.*state DB unavailable/);
   } finally { await client.close(); }
 });
 
@@ -791,7 +791,7 @@ test("MCP submit, resume, list, dismiss and watch use the original draft without
     const blocked = await call("submit", { prompt: "other" });
     assert.equal(blocked.new_task_dispatched, false);
     assert.equal(blocked.task_id, draft.task_id);
-    assert.match(blocked.detail, /未派发/);
+    assert.match(blocked.detail, /No new task was dispatched/);
     const resumed = await call("resume_draft", args);
     assert.equal(resumed.task_id, draft.task_id);
     assert.equal(resumed.state, "awaiting_send");
@@ -809,13 +809,13 @@ test("MCP submit, resume, list, dismiss and watch use the original draft without
     const failed = await call("submit", { prompt: "missing opener", new_chat: true });
     assert.equal(failed.state, "dispatch_failed");
     assert.equal(failed.new_task_dispatched, false);
-    assert.match(failed.detail, /找不到 xdg-open.*execution_mode: "cli"/);
+    assert.match(failed.detail, /Cannot find xdg-open.*execution_mode: "cli"/);
     assert.doesNotMatch(failed.detail, /missing opener/);
     assert.equal((await call("list_tasks", {})).bindings[0].pending_task_id, nearLimit.task_id);
 
     const slow = await call("submit", { prompt: "slow opener", new_chat: true });
     assert.equal(slow.state, "dispatch_unknown");
-    assert.match(slow.detail, /超时.*原草稿/);
+    assert.match(slow.detail, /timed out.*original draft/);
     assert.equal((await call("submit", { prompt: "try again" })).task_id, slow.task_id);
     const recovered = await call("resume_draft", { task_id: slow.task_id });
     assert.equal(recovered.task_id, slow.task_id);
@@ -907,7 +907,8 @@ test("App draft specs preserve full text, resume the same path and recover histo
     assert.ok(rawLength > 20_000 && first.uri.length <= 20_000);
     assert.equal(first.workspace, draft.worktree.path);
     assert.match(first.prompt, new RegExp(`^\\[AGY Codex task: ${draft.task_id}\\]\\n\\n审核项目启动流程。 核对验证结果。`));
-    assert.ok(first.prompt.includes(file) && first.prompt.endsWith(receiptInstruction));
+    assert.ok(first.prompt.includes(`\n\nRead the full specification file below and follow its instructions.\n${file}`));
+    assert.ok(first.prompt.endsWith(receiptInstruction));
     assert.equal(path.dirname(path.dirname(file)), path.join(stateRoot, "draft-specs"));
     assert.match(path.basename(path.dirname(file)), /^项目 草稿-agy-isolated-[a-f0-9]{1,8}-[a-f0-9]{6}$/);
     const date = new Date(draft.created_at).toISOString().slice(0, 10);
@@ -933,11 +934,24 @@ test("App draft specs preserve full text, resume the same path and recover histo
     const openedBefore = opened().length;
     const refused = await invoke("resume_draft", args);
     assert.ok(refused.isError);
-    assert.match(refused.content[0].text, /冲突文件/);
+    assert.match(refused.content[0].text, /conflicting file/);
     assert.equal(readFileSync(file, "utf8"), "unrelated content");
     assert.equal(opened().length, openedBefore);
     renameSync(file, path.join(stateRoot, "conflicting-spec.md"));
     renameSync(path.join(stateRoot, "rebuilt-spec.md"), file);
+
+    const state = new DatabaseSync(statePath);
+    try {
+      const setDetail = state.prepare("UPDATE tasks SET detail = ? WHERE id = ?");
+      for (const detail of [ambiguousTaskMatchDetail, "多条 Codex 会话包含同一任务标记，无法唯一匹配。请核对会话后绑定。"]) {
+        setDetail.run(detail, draft.task_id);
+        const ambiguous = await invoke("resume_draft", args);
+        assert.ok(ambiguous.isError);
+        assert.match(ambiguous.content[0].text, /Multiple Codex chats contain the same task marker/);
+        assert.equal(opened().length, openedBefore);
+      }
+      setDetail.run(null, draft.task_id);
+    } finally { state.close(); }
 
     const over = await call("submit", { prompt: inline + "x", session_name: "over-boundary" });
     assert.equal(over.state, "awaiting_send");
@@ -1148,7 +1162,7 @@ test("MCP submit keeps CLI bindings and handles unreadable or occupied chats", a
 
     const rejected = await invoke("submit", { session_name: "recoverable", prompt: "App task" });
     assert.equal(rejected.isError, true);
-    assert.match(rejected.content[0].text, /未派发任务.*thread\/read: thread not loaded.*打开该会话后重试/);
+    assert.match(rejected.content[0].text, /Task not dispatched.*thread\/read: thread not loaded.*Open the chat in Codex App and retry/);
     assert.deepEqual((await call("list_tasks", { session_name: "recoverable" })).tasks, []);
     await verifyDirect("recoverable", direct);
     const newChat = await submit("recoverable", { new_chat: true });
@@ -1166,7 +1180,7 @@ test("MCP submit keeps CLI bindings and handles unreadable or occupied chats", a
       assert.equal(protectedTask.state, "dispatch_failed");
       assert.equal(protectedTask.execution_mode, "cli");
       assert.equal(protectedTask.app_fallback, false);
-      assert.match(protectedTask.detail, /正被其他进程占用.*未加入 App 队列.*execution_mode: "app"/);
+      assert.match(protectedTask.detail, /Another process is using this Codex chat.*App queue did not receive this task.*execution_mode: "app"/);
       assert.equal((await call("list_tasks", { session_name: "locked" })).bindings.find(item => item.session_name === "locked").execution_mode, "cli");
     }
 
@@ -1229,6 +1243,7 @@ test("MCP submit binds and dispatches once without replacing other bindings or d
       }
       if (method !== "turn/start") throw new Error("unexpected RPC " + method);
       const turn = { id: require("node:crypto").randomUUID(), status: "completed", items: [] };
+      send({ method: "turn/started", params: { threadId: params.threadId, turn } });
       send({ id, result: { turn } });
       send({ method: "turn/completed", params: { threadId: params.threadId, turn } });
     });
@@ -1299,20 +1314,20 @@ test("MCP submit binds and dispatches once without replacing other bindings or d
     assert.equal(binding("cli").execution_mode, "cli");
     assert.equal(readFileSync(readsPath, "utf8"), [threads.app, threads.cli, ""].join("\n"));
 
-    await expectRejected("app", threads.cli, {}, /已绑定到其他 Codex 会话.*换绑或解绑/);
+    await expectRejected("app", threads.cli, {}, /bound to another Codex chat.*rebind or unbind/);
     const draft = await call("submit", { prompt: "draft", session_name: "draft" });
     assert.equal(draft.state, "awaiting_send");
-    await expectRejected("draft", threads.app, {}, /待处理的首个任务/);
+    await expectRejected("draft", threads.app, {}, /pending first task/);
     assert.equal(binding("draft").pending_task_id, draft.task_id);
     for (const options of [{ new_chat: true }, { worktree: true }, { follow_up_task_id: first.task_id }]) {
-      await expectRejected("conflicting", threads.app, options, /bind_session.*互斥/);
+      await expectRejected("conflicting", threads.app, options, /bind_session.*cannot be combined/);
     }
     await expectRejected("cli", threads.cli, { model: "changed" }, /persist_thread_settings/);
     assert.equal(readFileSync(readsPath, "utf8"), [threads.app, threads.cli, ""].join("\n"));
 
-    await expectRejected("raced", threads.raced, {}, /已绑定到其他 Codex 会话/);
+    await expectRejected("raced", threads.raced, {}, /bound to another Codex chat/);
     assert.equal(binding("raced").thread_id, threads.app);
-    await expectRejected("busy", threads.busy, {}, /正被其他进程占用/);
+    await expectRejected("busy", threads.busy, {}, /Another process is using/);
     for (const slot of ["conflicting", "raced", "busy"]) {
       assert.deepEqual((await call("list_tasks", { session_name: slot })).tasks, []);
     }
@@ -1445,11 +1460,11 @@ test("packaged MCP submits CLI overrides and native images with admission safegu
     return result.structuredContent;
   }
   try {
-    await submit({ session_name: "existing", effort: "thread-only" }, /未派发任务.*persist_thread_settings/);
-    await submit({ execution_mode: "app", model: "workspace-model" }, /App 模式.*cli/);
-    await submit({ image_paths: [invalidImage] }, /未派发任务.*文件头/);
-    assert.match((await submit({ model: "missing-model" })).detail, /未派发任务.*找不到 missing-model/);
-    assert.match((await submit({ model: "workspace-model", effort: "thread-only" })).detail, /未派发任务.*不支持推理强度/);
+    await submit({ session_name: "existing", effort: "thread-only" }, /Task not dispatched.*persist_thread_settings/);
+    await submit({ execution_mode: "app", model: "workspace-model" }, /App mode.*cli/);
+    await submit({ image_paths: [invalidImage] }, /Task not dispatched.*file header/);
+    assert.match((await submit({ model: "missing-model" })).detail, /CLI task not dispatched.*Model missing-model was not found/);
+    assert.match((await submit({ model: "workspace-model", effort: "thread-only" })).detail, /CLI task not dispatched.*does not support reasoning effort/);
     const first = await submit({ model: "workspace-model", effort: "high", image_paths: [image] });
     assert.equal((await watch(first)).state, "no_report");
     const resumed = await submit({ session_name: "existing", effort: "thread-only", persist_thread_settings: true });
@@ -1458,11 +1473,11 @@ test("packaged MCP submits CLI overrides and native images with admission safegu
     assert.equal((await watch(changed)).state, "no_report");
     const wrongProvider = await submit({ session_name: "existing", model: "workspace-model", persist_thread_settings: true });
     assert.equal(wrongProvider.state, "dispatch_failed");
-    assert.match(wrongProvider.detail, /找不到 workspace-model/);
+    assert.match(wrongProvider.detail, /Model workspace-model was not found/);
     const conflict = await submit({ session_name: "locked", image_paths: [image] });
     assert.equal(conflict.state, "dispatch_failed");
     assert.equal(conflict.app_fallback, false);
-    assert.match(conflict.detail, /正被其他进程占用.*未加入 App 队列/);
+    assert.match(conflict.detail, /Another process is using this Codex chat.*App queue did not receive this task/);
     const refused = await submit({ session_name: "existing", new_chat: true, prompt: "RPC refusal", image_paths: [image] });
     assert.equal(refused.state, "dispatch_failed");
     assert.match(refused.detail, /turn\/start -32600.*request refused/);
@@ -1470,7 +1485,7 @@ test("packaged MCP submits CLI overrides and native images with admission safegu
     assert.equal(core.getBinding(db, "owner", "existing").thread_id, existing);
     const uncertain = await submit({ session_name: "existing", prompt: "RPC refusal after admission" });
     assert.equal(uncertain.state, "dispatch_unknown");
-    assert.match(uncertain.detail, /请先退出正在占用该会话的桥接进程，再查询原任务/);
+    assert.match(uncertain.detail, /Exit the bridge process using this chat, then check the original task/);
     const stored = id => db.prepare("SELECT writer_pid, tool_results_json FROM tasks WHERE id = ?").get(id);
     assert.equal(stored(refused.task_id).writer_pid, null);
     const retained = stored(uncertain.task_id);
@@ -1800,7 +1815,7 @@ test("packaged MCP creates named worktrees and reports read-only acceptance deta
   const blockedId = randomUUID();
   const blocked = await planWorktree(workspace, blockedId, session_name);
   symlinkSync(workspace, blocked.path, process.platform === "win32" ? "junction" : "dir");
-  await assert.rejects(planWorktree(workspace, blockedId, session_name), /工作树目标已存在/);
+  await assert.rejects(planWorktree(workspace, blockedId, session_name), /already occupies the worktree target/);
   const legacyBranch = `agy/${randomUUID()}`;
   const legacyPath = path.join(scratch, "legacy-worktree");
   git(workspace, "worktree", "add", "-b", legacyBranch, "--", legacyPath, base);
@@ -1847,7 +1862,7 @@ test("packaged MCP creates named worktrees and reports read-only acceptance deta
     const suffix = `${session_name}-${draft.task_id.slice(0, 8)}`;
     assert.equal(draft.worktree.branch, `agy/${suffix}`);
     assert.equal(draft.worktree.path, path.join(scratch, `${path.basename(workspace)}-agy-${suffix}`));
-    await assert.rejects(planWorktree(workspace, draft.task_id, session_name), /工作树之外/);
+    await assert.rejects(planWorktree(workspace, draft.task_id, session_name), /outside the repository worktrees/);
     assert.equal(git(draft.worktree.path, "branch", "--show-current"), draft.worktree.branch);
     assert.equal(readFileSync(path.join(draft.worktree.path, "tracked.txt"), "utf8"), "tracked");
     assert.equal(readFileSync(path.join(workspace, "tracked.txt"), "utf8"), "uncommitted");

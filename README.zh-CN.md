@@ -176,7 +176,7 @@ App 和 CLI 模式任务的 `watch` 终态回执与 `status(report_mode: "summar
 
 ## 完成通知、文件和本地数据
 
-- **等待与汇报。** 保持 Antigravity 对话打开，Gemini 会后台等待任务结果，每次最多一小时。收到结果后，Gemini 会对照原需求核对 Codex 的回复、跟进遗漏，再用简体中文汇报。需要核对文档或明确提及的结果文件时，才按路径读取。常规且已授权的细节可以直接跟进。涉及范围变更、重要取舍或 Codex App 审批时，Gemini 会请你处理。退出 Antigravity 后，可恢复原对话并说「查结果」。
+- **等待与汇报。** 保持 Antigravity 对话打开，Gemini 会在后台等待任务结果，每次最多一小时。收到结果后，它会对照原需求核对 Codex 的回复、跟进遗漏，并沿用你当前使用的语言汇报。提问也用该语言，派发给 Codex 的任务正文默认沿用该语言，除非你另有指定。需要时可读取文档或明确提及的结果文件。常规且已授权的细节可以直接跟进。涉及范围变更、重要取舍或 Codex App 审批时，Gemini 会请你处理。退出 Antigravity 后，可恢复原对话并说「查结果」。
 - **图片和文件。** CLI 模式可通过 `image_paths` 附加最多 4 张可读的 PNG、JPEG 或 WebP，每张不超过 10 MiB。请提供本机绝对路径，可明确指定工作区外的文件。桥接以 `localImage` 传递路径，由 Codex 读取并作为原生附件处理。App 模式可在 Codex App 中添加原生附件。其他文件可在请求中写明 Codex 能访问的路径，例如 `C:\Work\MyProject\notes.txt` 或 `/home/you/Work/MyProject/notes.txt`。
 - **配置和记录。** 全局配置位于 `~/.gemini/config`，Windows 对应 `%USERPROFILE%\.gemini\config`。项目配置位于工作区的 `.agents`。绑定、任务状态和完整回复默认保存在桥接安装目录的 `.state/bridge.sqlite`。桥接启动时会清理距最后更新超过 30 天的已完结任务回复，任务记录和绑定仍可查询。桥接随 Antigravity 启动，任务内容由 Antigravity 和 Codex 各自的模型服务处理。
 

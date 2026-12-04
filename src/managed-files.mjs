@@ -16,7 +16,7 @@ function slug(name) {
 }
 
 export function projectBucket(workspace) {
-  if (typeof workspace !== "string" || !isAbsolute(workspace)) throw new Error("工作区必须是绝对路径。");
+  if (typeof workspace !== "string" || !isAbsolute(workspace)) throw new Error("The workspace path must be absolute.");
   const path = resolve(workspace);
   const normalized = process.platform === "win32" ? path.toLowerCase() : path;
   const hash = createHash("sha256").update(normalized).digest("hex").slice(0, 6);
@@ -29,7 +29,7 @@ export function isProjectBucket(name) {
 }
 
 export function managedChild(directory, name) {
-  if (!name || /[<>:"/\\|?*\p{Cc}]|[ .]$/u.test(name)) throw new Error("无效的受管路径组件。");
+  if (!name || /[<>:"/\\|?*\p{Cc}]|[ .]$/u.test(name)) throw new Error("Invalid managed path component.");
   return join(directory, name);
 }
 
@@ -84,7 +84,7 @@ export function readManagedFile(path, expected, limit) {
 
 export function taskFileLocation(task) {
   const id = task.id?.toLowerCase();
-  if (!taskIdPattern.test(id) || !sessionPattern.test(task.session_name ?? "")) throw new Error("无效的任务文件标识。");
+  if (!taskIdPattern.test(id) || !sessionPattern.test(task.session_name ?? "")) throw new Error("Invalid task file identity.");
   let stamp = task.created_at;
   if (stamp && /[T ]/.test(stamp) && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(stamp)) stamp += "Z";
   const utc = stamp && new Date(stamp);
@@ -127,7 +127,7 @@ export function readTaskFileIdentity(file, stat, bucket, name) {
 
 export function writeManagedMarkdown(stateRoot, parts, file, existing, data) {
   const directory = managedDirectory(stateRoot, parts);
-  if (!directory || managedChild(directory, basename(file)) !== file) throw new Error("受管目录不可用。");
+  if (!directory || managedChild(directory, basename(file)) !== file) throw new Error("The managed directory is unavailable.");
   const staging = managedChild(directory, `.markdown-${randomUUID()}.tmp`);
   let staged;
   try {
@@ -136,9 +136,9 @@ export function writeManagedMarkdown(stateRoot, parts, file, existing, data) {
       staged = fstatSync(fd);
       writeFileSync(fd, data);
     } finally { closeSync(fd); }
-    if (!managedDirectory(stateRoot, parts)) throw new Error("受管目录在写入期间发生变化。");
+    if (!managedDirectory(stateRoot, parts)) throw new Error("The managed directory changed during the write.");
     const stat = lstatSync(file, { throwIfNoEntry: false });
-    if (existing ? !sameFile(existing, stat) : stat) throw new Error("受管路径在写入期间发生变化。");
+    if (existing ? !sameFile(existing, stat) : stat) throw new Error("The managed path changed during the write.");
     renameSync(staging, file);
     staged = null;
   } finally {
@@ -178,6 +178,6 @@ export function clearManagedTaskFiles(database, stateRoot, section, eligible) {
       });
     }
   } catch (error) {
-    process.stderr.write(`AGY Codex Bridge: ${section} 缓存清理未完成（${error.code ?? "unknown"}）。\n`);
+    process.stderr.write(`AGY Codex Bridge: ${section} cache cleanup did not finish (${error.code ?? "unknown"}).\n`);
   }
 }

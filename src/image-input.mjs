@@ -13,9 +13,9 @@ function supportedImage(header) {
 
 export async function validateImagePaths(paths) {
   for (const [index, file] of paths.entries()) {
-    const label = `未派发任务。第 ${index + 1} 张图片`;
+    const label = `Task not dispatched. Image ${index + 1}`;
     if (!path.isAbsolute(file) || (process.platform === "win32" && path.parse(file).root.length === 1)) {
-      throw new Error(`${label}需要完整的本机绝对路径。`);
+      throw new Error(`${label} needs an absolute local path.`);
     }
     let header;
     try {
@@ -31,9 +31,9 @@ export async function validateImagePaths(paths) {
         }
       }
     } catch (error) {
-      throw new Error(`${label}无法读取（${error.code ?? "I/O"}）。`);
+      throw new Error(`${label} could not be read (${error.code ?? "I/O"}).`);
     }
-    if (!header?.length) throw new Error(`${label}必须是可读的非空常规文件，且不超过 10 MiB。`);
-    if (!supportedImage(header)) throw new Error(`${label}的文件头不是 PNG、JPEG 或 WebP。`);
+    if (!header?.length) throw new Error(`${label} must be a readable, nonempty regular file of at most 10 MiB.`);
+    if (!supportedImage(header)) throw new Error(`${label} does not have a PNG, JPEG, or WebP file header.`);
   }
 }

@@ -73,7 +73,7 @@ export class DirectRun {
     this.lifecycle = childLifecycle(child);
     this.done = new Promise(resolve => { this.resolveDone = resolve; });
     void this.lifecycle.closed.then(result => {
-      this.disconnect(result?.error ?? new Error(`Codex 执行连接已关闭（${result?.code ?? result?.signal ?? "退出未确认"}）。`));
+      this.disconnect(result?.error ?? new Error(`The Codex execution connection closed (${result?.code ?? result?.signal ?? "exit unconfirmed"}).`));
     });
     child.once("error", error => this.disconnect(error));
     child.stdin.on("error", error => this.disconnect(error));
@@ -111,7 +111,7 @@ export class DirectRun {
 
   send(message) {
     if (this.connectionError || !this.child.stdin.writable) {
-      throw this.connectionError ?? new Error("Codex 执行连接已关闭。");
+      throw this.connectionError ?? new Error("The Codex execution connection is closed.");
     }
     this.child.stdin.write(JSON.stringify(message) + "\n");
   }
@@ -123,7 +123,7 @@ export class DirectRun {
       this.send({ id, method, params });
       if (method === "turn/start") this.turnRequested = true;
     });
-    return withTimeout(response, 15000, `Codex ${method} 响应超时。`).finally(() => this.requests.delete(id));
+    return withTimeout(response, 15000, `Codex did not respond to ${method} in time.`).finally(() => this.requests.delete(id));
   }
 
   async start({ threadId, taskId, message, sandbox, approvalPolicy, model, effort, imagePaths, checkResumedModel, onThread }) {
@@ -138,15 +138,15 @@ export class DirectRun {
       ? await this.request("thread/resume", { threadId, excludeTurns: true, ...config })
       : await this.request("thread/start", { cwd: this.cwd, ...config });
     this.threadId = response?.thread?.id;
-    if (!this.threadId || (threadId && this.threadId !== threadId)) throw new Error("Codex 返回了无效的执行线程。");
+    if (!this.threadId || (threadId && this.threadId !== threadId)) throw new Error("Codex returned an invalid thread for execution.");
     const turnModel = checkResumedModel ? await checkResumedModel(response) : model;
-    if (this.stopping) throw new Error("桥接正在关闭，未提交 Codex 回合。");
+    if (this.stopping) throw new Error("The bridge is shutting down. The Codex turn was not submitted.");
     onThread(this.threadId);
     const started = await this.request("turn/start", {
       threadId: this.threadId, model: turnModel, effort, clientUserMessageId: taskId,
       input: [...textInput(message), ...imagePaths.map(path => ({ type: "localImage", path }))],
     });
-    if (!started?.turn?.id || (this.turnId && this.turnId !== started.turn.id)) throw new Error("Codex 返回了无效的执行回合。");
+    if (!started?.turn?.id || (this.turnId && this.turnId !== started.turn.id)) throw new Error("Codex returned an invalid turn for execution.");
     this.turnId = started.turn.id;
     this.progressUpdatedAt ??= new Date().toISOString();
     return this.turnId;
@@ -166,7 +166,7 @@ export class DirectRun {
       } else if (!Object.hasOwn(message, "error") && Object.hasOwn(message, "result")) {
         request.resolve(result);
       } else {
-        request.reject(new Error(`Codex 返回了不一致的 ${request.method} 响应。`));
+        request.reject(new Error(`Codex returned an inconsistent ${request.method} response.`));
       }
       return;
     }
@@ -262,7 +262,7 @@ export class DirectRun {
     const operations = [];
     for (const item of this.tools.values()) {
       if (operations.length === 8) break;
-      const summary = item.type === "fileChange" ? `${item.changes?.length ?? 0} 个文件`
+      const summary = item.type === "fileChange" ? `Files changed: ${item.changes?.length ?? 0}`
         : item.command ?? item.tool ?? null;
       operations.push({ type: item.type, summary: summary && excerpt(this.withoutAttachmentPaths(summary), 80) });
     }
@@ -313,9 +313,9 @@ export class DirectRun {
 
   async approve(id, decision, answers) {
     const request = this.pending.get(id);
-    if (!request || request.sent) throw new Error("这项请求已解决或正在提交答复，请查询任务状态。");
+    if (!request || request.sent) throw new Error("This request is resolved or a response is in flight. Check the task status.");
     const { type, available_decisions: available, permissions, questions } = request.summary;
-    if (!available.includes(decision)) throw new Error("该审批请求不支持这个决定。");
+    if (!available.includes(decision)) throw new Error("This approval request does not support that decision.");
     let result = { decision };
     if (type === "permissions") {
       result = { permissions: decision === "accept" ? permissions : {}, scope: "turn" };
@@ -323,14 +323,14 @@ export class DirectRun {
       const ids = new Set(questions.map(question => question.id));
       if (!answers || Object.keys(answers).length !== ids.size ||
         Object.entries(answers).some(([key, values]) => !ids.has(key) || !values.length)) {
-        throw new Error("请按问题 ID 提供每一道问题的答案。");
+        throw new Error("Provide an answer for each question, keyed by question ID.");
       }
       result = { answers: Object.fromEntries(Object.entries(answers).map(([key, values]) => [key, { answers: values }])) };
     }
     this.send({ id, result });
     request.sent = true;
-    const confirmed = await withTimeout(request.resolved, 5000, "答复已发送，但 Codex 尚未确认。请查询原任务，避免重复审批。");
-    if (!confirmed) throw new Error("审批连接已关闭，未收到 Codex 的确认。");
+    const confirmed = await withTimeout(request.resolved, 5000, "The response was sent but Codex has not confirmed it. Check the original task to avoid approving it twice.");
+    if (!confirmed) throw new Error("The approval connection closed before Codex confirmed the response.");
   }
 
   steer(text) {
@@ -351,7 +351,7 @@ export class DirectRun {
     this.stopping = true;
     if (this.turnId && !this.completed && !this.closing && !this.connectionError) {
       try {
-        await withTimeout(this.interrupt(), 500, "Codex 中断确认超时。");
+        await withTimeout(this.interrupt(), 500, "Codex did not confirm the interrupt in time.");
         await withTimeout(this.done, 250);
       } catch {
         // Shutdown still closes the connection when interruption cannot be confirmed.

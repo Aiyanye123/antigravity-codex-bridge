@@ -37,12 +37,12 @@ function headingsIn(lines, offset) {
 export function exportReport(database, stateRoot, task, outcome) {
   return transaction(database, () => {
     const current = database.prepare("SELECT report FROM tasks WHERE id = ?").get(task.id);
-    if (current?.report !== task.report) throw new Error("保存的报告已变更。");
+    if (current?.report !== task.report) throw new Error("The saved report changed.");
 
     const location = taskFileLocation(task);
     const parts = ["reports", location.bucket];
     const directory = managedDirectory(stateRoot, parts, true);
-    if (!directory) throw new Error("报告目录不可用。");
+    if (!directory) throw new Error("The reports directory is unavailable.");
 
     const full = managedChild(directory, location.full);
     const short = managedChild(directory, location.short);
@@ -52,7 +52,7 @@ export function exportReport(database, stateRoot, task, outcome) {
     const file = useFull ? full : short;
     const existing = useFull ? fullStat : shortStat;
     if (useFull && existing && readTaskFileIdentity(file, existing, location.bucket, location.full)?.id !== location.id) {
-      throw new Error("报告路径与其他文件冲突。");
+      throw new Error("The report path conflicts with another file.");
     }
 
     const fields = { task_id: location.id, session_name: task.session_name, workspace: task.workspace,

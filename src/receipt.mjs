@@ -16,7 +16,7 @@ export function excerpt(text, limit) {
 
 export function redactAttachmentPaths(text, imagePaths) {
   for (const file of imagePaths) {
-    text = text.replaceAll(file, "[图片路径]").replaceAll(JSON.stringify(file).slice(1, -1), "[图片路径]");
+    text = text.replaceAll(file, "[image path]").replaceAll(JSON.stringify(file).slice(1, -1), "[image path]");
   }
   return text;
 }

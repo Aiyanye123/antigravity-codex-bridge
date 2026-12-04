@@ -26,7 +26,7 @@ export function releaseAbandonedWriter(database, task) {
     UPDATE tasks SET writer_pid = NULL, approvals_json = NULL, dispatch_deadline = NULL, state = ?, detail = ?
     WHERE id = ? AND writer_pid = ?
   `).run(pending ? "dispatch_unknown" : task.state,
-    pending ? "原 Codex CLI 进程已退出。正在通过原任务记录核对结果，请勿重复派发任务。" : task.detail,
+    pending ? "The original Codex CLI process exited. Checking the original task record. Do not dispatch it again." : task.detail,
     task.id, task.writer_pid);
   return true;
 }
@@ -38,7 +38,7 @@ export function assertNoDirectWriter(database, owner, sessionName, threadId = nu
   `).all(owner, sessionName, threadId);
   for (const writer of writers) {
     if (!releaseAbandonedWriter(database, writer)) {
-      throw new Error("该并行会话或 Codex 会话正被其他进程占用。请查看原任务，按需使用 steer 或 interrupt。");
+      throw new Error("Another process is using this session or Codex chat. Check the original task and use steer or interrupt if needed.");
     }
   }
 }
@@ -59,14 +59,14 @@ export function clearExpiredReports(database, stateRoot) {
 export function dismissTask(database, owner, id) {
   return transaction(database, () => {
     const task = database.prepare("SELECT id, state, detail, session_name, writer_pid FROM tasks WHERE owner = ? AND id = ?").get(owner, id);
-    if (!task) throw new Error("当前 Antigravity 对话没有这条桥接任务。");
+    if (!task) throw new Error("This Antigravity conversation has no such bridge task.");
     if (task.writer_pid && !releaseAbandonedWriter(database, task)) {
-      throw new Error("CLI 模式任务仍在运行。请使用 interrupt 中断，或等待执行结束。");
+      throw new Error("The CLI task is still running. Use interrupt or wait for it to finish.");
     }
     if (!ongoing.has(task.state)) return;
     const draft = task.state === "awaiting_send";
-    const detail = draft ? "已放弃本地草稿。请关闭 App 中的预填消息。"
-      : "仅停止本地跟踪，不代表 Codex App 已撤回执行。";
+    const detail = draft ? "The local draft was dismissed. Close the prefilled message in the App."
+      : "Local tracking stopped. The task may still run in Codex App.";
     database.prepare("UPDATE tasks SET state = ?, detail = ?, draft_prompt = NULL WHERE id = ?")
       .run(draft ? "cancelled" : "dismissed", detail, id);
     database.prepare("UPDATE bindings SET pending_task_id = NULL WHERE owner = ? AND session_name = ? AND pending_task_id = ?")
@@ -146,7 +146,7 @@ export async function readWithRetry(reader, method, params, taskId, signal) {
     catch (error) {
       signal.throwIfAborted();
       if (attempt === 2 || [-32600, -32601, -32602].includes(error.code)) {
-        throw new Error(`任务 ${taskId} 的 ${method} 读取失败（${attempt + 1} 次）：${error.message.slice(-1200)}`, { cause: error });
+        throw new Error(`Task ${taskId} could not read ${method} after ${attempt + 1} attempt(s). ${error.message.slice(-1200)}`, { cause: error });
       }
       await delay(250 * (2 ** attempt), undefined, { signal });
     }
@@ -165,13 +165,13 @@ async function* historyPages(read, method, params) {
 }
 
 export function validateFollowUp(database, owner, taskId, newChat, sessionName = defaultSession) {
-  if (newChat) throw new Error("跟进任务时不能要求新开会话。");
+  if (newChat) throw new Error("A follow-up task cannot start a new chat.");
   const task = database.prepare("SELECT thread_id, state, session_name FROM tasks WHERE owner = ? AND id = ?").get(owner, taskId);
-  if (!task?.thread_id) throw new Error("当前对话没有这条已关联 Codex 会话的原任务，无法跟进。");
-  if (task.session_name !== sessionName) throw new Error(`原任务属于并行会话 ${task.session_name}，请在该并行会话中跟进。`);
-  if (task.state === "cancelled" || task.state === "dismissed") throw new Error("这条任务已停止跟踪，无法跟进。");
+  if (!task?.thread_id) throw new Error("The original task is missing from this conversation or has no linked Codex chat.");
+  if (task.session_name !== sessionName) throw new Error(`The original task belongs to session ${sessionName}. Send the follow-up there.`);
+  if (task.state === "cancelled" || task.state === "dismissed") throw new Error("Tracking stopped for this task, so it cannot be followed up.");
   const binding = getBinding(database, owner, sessionName);
-  if (binding?.thread_id !== task.thread_id) throw new Error("当前已换绑或解绑，跟进任务未发送。");
+  if (binding?.thread_id !== task.thread_id) throw new Error("The original binding changed or was removed. The follow-up was not sent.");
   return task.thread_id;
 }
 
@@ -274,6 +274,8 @@ async function probeKnownTurn(reader, read, task) {
   return recovered;
 }
 
+export const ambiguousTaskMatchDetail = "Multiple Codex chats contain the same task marker. Verify the correct chat before binding.";
+
 async function observeResult(database, reader, read, task) {
   if (!task.thread_id) {
     const pages = historyPages(read, "thread/list", {
@@ -284,7 +286,7 @@ async function observeResult(database, reader, read, task) {
     for await (const threads of pages) {
       for (const thread of threads) if (thread.preview?.startsWith(marker)) matches.add(thread.id);
       if (matches.size > 1) {
-        const detail = "多条 Codex 会话包含同一任务标记，无法唯一匹配。请核对会话后绑定。";
+        const detail = ambiguousTaskMatchDetail;
         database.prepare("UPDATE tasks SET detail = ? WHERE id = ? AND thread_id IS NULL AND state IN ('awaiting_send','dispatching','dispatch_unknown')")
           .run(detail, task.id);
         return detail;
@@ -313,10 +315,10 @@ async function observeResult(database, reader, read, task) {
     let state, report = null, detail = null;
     if (turn.status === "failed") {
       state = "failed";
-      detail = turn.error?.message ?? "Codex 回合失败。";
+      detail = turn.error?.message ?? "The Codex turn failed.";
     } else if (turn.status === "interrupted" && hasCompletedAt(turn)) {
       state = "interrupted";
-      detail = "Codex 回合已中止。";
+      detail = "The Codex turn was interrupted.";
     } else if (turn.status === "completed") {
       const answer = finalMessage(turn)?.text;
       if (answer) {
@@ -330,7 +332,7 @@ async function observeResult(database, reader, read, task) {
         report = redactAttachmentPaths(answer, imagePaths);
       }
       state = report ? "reported" : "no_report";
-      if (!report) detail = "Codex 回合已完成，记录中没有最终文字回复。";
+      if (!report) detail = "The Codex turn completed without a final text reply in its history.";
     }
     if (!state) return;
     const evidence = new TurnEvidence();
@@ -353,12 +355,12 @@ export async function refreshTask(database, reader, task, activeDispatches, sign
   }
   if (activeDispatches.has(task.id) || task.dispatch_deadline > Date.now()) return;
 
-  let detail = "投递未确认：可见历史中未匹配原任务。可稍后查询同一任务。";
+  let detail = "Delivery is unconfirmed. The original task was not found in visible history. Check the same task later.";
   try {
     const ambiguity = await observeResult(database, reader, read, task);
     if (ambiguity) detail = ambiguity;
   } catch (error) {
-    detail = `投递未确认：无法核查原任务历史（${error.message}）。可稍后查询同一任务。`;
+    detail = `Delivery is unconfirmed. Could not check history for the original task (${error.message}). Check the same task later.`;
     throw error;
   } finally {
     // A matching turn or late dispatch receipt takes precedence over a missing history entry.

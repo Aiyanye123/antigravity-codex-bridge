@@ -16,7 +16,7 @@ export function encodeDraftSpec(body, filename = "") {
 export function decodeDraftSpec(saved) {
   if (!saved.startsWith(draftPrefix)) return null;
   const lineEnd = saved.indexOf("\n");
-  if (lineEnd < 0 || lineEnd === saved.length - 1) throw new Error("保存的规格草稿不完整。");
+  if (lineEnd < 0 || lineEnd === saved.length - 1) throw new Error("The saved draft specification is incomplete.");
   return { filename: saved.slice(draftPrefix.length, lineEnd), body: saved.slice(lineEnd + 1) };
 }
 
@@ -24,16 +24,16 @@ function shortDraft(id, file, body) {
   const firstSentences = body.trim().replace(/\s+/gu, " ").split(/(?<=[。！？!?])|(?<=[.])\s+/u, 2).join(" ");
   const characters = [...firstSentences];
   const preview = characters.length > 140 ? characters.slice(0, 139).join("") + "…" : firstSentences;
-  return `[AGY Codex task: ${id}]\n\n${preview}\n\n请先完整读取下列规格文件，并按其中要求执行。\n${file}${receiptInstruction}`;
+  return `[AGY Codex task: ${id}]\n\n${preview}\n\nRead the full specification file below and follow its instructions.\n${file}${receiptInstruction}`;
 }
 
 export function materializeDraftSpec(database, stateRoot, task, spec, draftUri) {
-  if (!stateRoot) throw new Error("缺少桥接状态目录，无法保存长草稿规格文件。");
+  if (!stateRoot) throw new Error("A bridge state directory is required to save long draft specifications.");
   const location = taskFileLocation(task);
   const identity = taskFileIdentity(task);
   const parts = [section, location.bucket];
   const expectedDirectory = parts.reduce(managedChild, stateRoot);
-  const conflict = () => new Error("规格文件路径已有其他文件。请核对该路径并移开冲突文件后重试。");
+  const conflict = () => new Error("Another file occupies the draft specification path. Check the path and move the conflicting file before retrying.");
 
   // Reserve the chosen name in the pending draft, before publishing any file outside SQLite.
   const reservation = core.transaction(database, () => {
@@ -42,7 +42,7 @@ export function materializeDraftSpec(database, stateRoot, task, spec, draftUri) 
       WHERE task.id = ? AND task.owner = ? AND task.thread_id IS NULL
         AND task.state IN ('dispatching', 'awaiting_send', 'dispatch_unknown')
     `).get(task.id, task.owner);
-    if (current?.draft_prompt !== task.draft_prompt) throw new Error("原草稿或并行会话已变化，请查看原任务。");
+    if (current?.draft_prompt !== task.draft_prompt) throw new Error("The draft or its session changed. Check the original task.");
 
     let name = spec.filename;
     if (name && name !== location.short && name !== location.full) throw conflict();
@@ -71,13 +71,13 @@ export function materializeDraftSpec(database, stateRoot, task, spec, draftUri) 
     }
     const file = managedChild(expectedDirectory, name);
     const uri = draftUri(task.workspace, shortDraft(task.id, file, spec.body));
-    if (uri.length > draftUriLimit) throw new Error(`工作区与规格文件路径过长，缩短后的 App 草稿链接仍超过 ${draftUriLimit} 字符。请使用较短的工作区或改用 CLI 模式。`);
+    if (uri.length > draftUriLimit) throw new Error(`The shortened App draft URL still exceeds ${draftUriLimit} characters because of the workspace and specification paths. Use a shorter workspace path or CLI mode.`);
     if (!spec.filename) database.prepare("UPDATE tasks SET draft_prompt = ? WHERE id = ?").run(encodeDraftSpec(spec.body, name), task.id);
     return { name, file, uri };
   });
 
   const directory = managedDirectory(stateRoot, parts, true);
-  if (!directory) throw new Error("受管规格目录不可用，请检查状态目录后重试。");
+  if (!directory) throw new Error("The managed draft directory is unavailable. Check the state directory and retry.");
   const stat = lstatSync(reservation.file, { throwIfNoEntry: false });
   if (stat) {
     const found = readTaskFileIdentity(reservation.file, stat, location.bucket, reservation.name);

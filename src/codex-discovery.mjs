@@ -4,12 +4,12 @@ async function readDiscovery(reader, method, params, operation) {
   try {
     return await reader.read(method, params);
   } catch (error) {
-    throw new Error(`${operation}失败（${method}）：${error.message}`, { cause: error });
+    throw new Error(`Could not ${operation} (${method}). ${error.message}`, { cause: error });
   }
 }
 
 async function readModelConfiguration(reader, workspace) {
-  const { config } = await readDiscovery(reader, "config/read", { cwd: workspace }, "读取 Codex 工作区配置");
+  const { config } = await readDiscovery(reader, "config/read", { cwd: workspace }, "read the Codex workspace configuration");
   return {
     model_provider: config.model_provider || null,
     model: config.model || null,
@@ -20,7 +20,7 @@ async function readModelConfiguration(reader, workspace) {
 async function readModelPage(reader, provider, { cursor, limit }) {
   const { data, nextCursor } = await readDiscovery(reader, "model/list", {
     ...(provider && { modelProvider: provider }), cursor, limit,
-  }, "读取 Codex 模型目录");
+  }, "read the Codex model catalog");
   return { models: data, nextCursor: nextCursor ?? null };
 }
 
@@ -29,22 +29,22 @@ export async function validateModelOverrides(reader, workspace, { model, effort,
     ? { model: resumed.model, model_provider: resumed.modelProvider }
     : await readModelConfiguration(reader, workspace);
   const name = model ?? settings.model;
-  if (resumed && !name) throw new Error("Codex 未返回绑定会话的模型，无法核对推理强度。");
-  if (resumed && !settings.model_provider) throw new Error("Codex 未返回绑定会话的模型提供商，无法核对模型设置。");
+  if (resumed && !name) throw new Error("Codex did not return the bound chat's model. Cannot verify reasoning effort.");
+  if (resumed && !settings.model_provider) throw new Error("Codex did not return the bound chat's model provider. Cannot verify model settings.");
   let cursor;
   for (;;) {
     const { models, nextCursor } = await readModelPage(reader, settings.model_provider, { cursor, limit: 100 });
     const entry = models.find(entry => name ? entry.model === name || entry.id === name : entry.isDefault);
     if (entry) {
       if (effort && !entry.supportedReasoningEfforts.some(option => option.reasoningEffort === effort)) {
-        throw new Error(`模型 ${entry.model} 不支持推理强度 ${effort}。`);
+        throw new Error(`Model ${entry.model} does not support reasoning effort ${effort}.`);
       }
       return model ? entry.model : undefined;
     }
     if (!nextCursor || nextCursor === cursor) break;
     cursor = nextCursor;
   }
-  throw new Error(name ? `Codex 模型目录中找不到 ${name}。` : "Codex 模型目录未提供默认模型，无法核对推理强度。");
+  throw new Error(name ? `Model ${name} was not found in the Codex catalog.` : "The Codex catalog has no default model. Cannot verify reasoning effort.");
 }
 
 export async function listCodexModels(reader, workspace, { cursor, limit, detail = "compact" }) {
@@ -92,7 +92,7 @@ export async function listCodexThreads(reader, workspace, { cursor, limit }) {
     cwd: workspace, archived: false, sortKey: "updated_at", sortDirection: "desc", cursor, limit,
     sourceKinds: ["cli", "vscode", "appServer", "unknown"], modelProviders: [],
     useStateDbOnly: true,
-  }, "从 Codex 状态索引读取会话");
+  }, "read chats from the Codex state index");
   const threads = data.filter(thread => thread.cwd === workspace || core.sameWorkspace(thread.cwd, workspace));
   return {
     workspace,

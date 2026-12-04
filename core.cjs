@@ -30,13 +30,13 @@ const taskChangedTrigger = `CREATE TRIGGER task_changed AFTER UPDATE OF state, d
 
 function threadIdFrom(value) {
   const match = new RegExp(`^(?:codex://threads/)?(${uuid})/?$`, "i").exec(value.trim());
-  if (!match) throw new Error("请提供 Codex 会话的深链接或完整 UUID。");
+  if (!match) throw new Error("Provide a Codex chat link or full UUID.");
   return match[1].toLowerCase();
 }
 
 function workspacePath(value) {
   const path = realpathSync.native(value);
-  if (!statSync(path).isDirectory()) throw new Error("工作路径必须是本机目录。");
+  if (!statSync(path).isDirectory()) throw new Error("The workspace path must be a local directory.");
   return path;
 }
 
@@ -208,7 +208,7 @@ function recordResult(database, taskId, state, report, detail = null, toolResult
 }
 
 async function startDesktop(uri, { platform = process.platform, spawnProcess = spawn, env = process.env, timeout = 10000 } = {}) {
-  const cliHint = '没有可用图形界面时，可指定 execution_mode: "cli" 切换到 Codex CLI 模式。';
+  const cliHint = ' If a desktop session is unavailable, use execution_mode: "cli".';
   let command;
   let args = [uri];
   if (platform === "win32") {
@@ -221,11 +221,11 @@ async function startDesktop(uri, { platform = process.platform, spawnProcess = s
   } else if (platform === "linux") {
     command = "xdg-open";
   } else {
-    throw new Error(`当前平台缺少打开 Codex App 所需的程序。${cliHint}`);
+    throw new Error(`No Codex App opener is available on this platform.${cliHint}`);
   }
 
-  const failed = reason => new Error(`未打开 App 草稿：${reason}。${cliHint}`);
-  const launchError = error => failed(error.code === "ENOENT" ? `找不到 ${command}` : `无法启动 ${command}`);
+  const failed = reason => new Error(`Could not open the App draft. ${reason}.${cliHint}`);
+  const launchError = error => failed(error.code === "ENOENT" ? `Cannot find ${command}` : `Could not start ${command}`);
   let child;
   try {
     child = spawnProcess(command, args, { env, windowsHide: true, stdio: "ignore" });
@@ -239,24 +239,24 @@ async function startDesktop(uri, { platform = process.platform, spawnProcess = s
       if (code === 0) {
         resolve();
       } else if (signal) {
-        reject(unconfirmedDesktop(`打开器因 ${signal} 退出`));
+        reject(unconfirmedDesktop(`The opener exited with signal ${signal}`));
       } else if (platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY) {
-        reject(failed("xdg-open 失败，当前进程可能没有可用图形会话"));
+        reject(failed("xdg-open failed and may lack a desktop session"));
       } else {
-        reject(failed(`${command} 返回 ${code}，请检查 Codex App 和 codex:// 协议关联`));
+        reject(failed(`${command} exited with code ${code}. Check Codex App and the codex:// association`));
       }
     });
     timer = setTimeout(() => {
       // xdg-open can stay alive after Codex App has opened.
       child.unref();
-      reject(unconfirmedDesktop("打开器响应超时"));
+      reject(unconfirmedDesktop("The opener timed out"));
     }, timeout);
   });
   return result.finally(() => clearTimeout(timer));
 }
 
 function unconfirmedDesktop(reason) {
-  return Object.assign(new Error(`App 草稿状态未确认：${reason}。请先在 Codex App 检查原草稿，避免重复发送。`), {
+  return Object.assign(new Error(`App draft status is unconfirmed. ${reason}. Check the original draft in Codex App to avoid sending it twice.`), {
     code: "APP_OPEN_UNCONFIRMED",
   });
 }
@@ -338,11 +338,11 @@ class CodexReader {
   }
 
   async read(method, params) {
-    if (this.closed) throw new Error("Codex 历史读取连接已关闭。");
+    if (this.closed) throw new Error("The Codex history connection is closed.");
     if (!this.server) this.start();
     const server = this.server;
     await this.ready;
-    if (this.server !== server) throw new Error("Codex 历史读取进程已断开。");
+    if (this.server !== server) throw new Error("The Codex history process disconnected.");
     return this.request(method, params);
   }
 
@@ -367,12 +367,12 @@ class CodexReader {
       this.retiring.add(cleanup);
       void cleanup.then(exited => {
         this.retiring.delete(cleanup);
-        if (!exited) process.stderr.write("AGY Codex Bridge: 无法确认历史读取进程已退出。\n");
+        if (!exited) process.stderr.write("AGY Codex Bridge: Could not confirm that the history process exited.\n");
       });
     };
     server.on("error", fail);
     server.stdin.on("error", fail);
-    void lifecycle.closed.then(result => fail(result?.error ?? new Error(`Codex 历史读取进程已退出（${result?.code ?? result?.signal ?? "未知"}）。`)));
+    void lifecycle.closed.then(result => fail(result?.error ?? new Error(`The Codex history process exited (${result?.code ?? result?.signal ?? "unknown status"}).`)));
     createInterface({ input: server.stdout, crlfDelay: Infinity }).on("line", (line) => {
       if (this.server !== server) return;
       try {
@@ -398,14 +398,14 @@ class CodexReader {
 
   async request(method, params) {
     const server = this.server;
-    if (!server) throw new Error("Codex 历史读取进程已断开。");
+    if (!server) throw new Error("The Codex history process disconnected.");
     const id = this.nextId++;
     let timer;
     try {
       return await new Promise((resolve, reject) => {
         this.pending.set(id, { resolve, reject });
         timer = setTimeout(() => {
-          if (this.server === server) this.fail(new Error(`读取 Codex 历史超时（${method}）。`));
+          if (this.server === server) this.fail(new Error(`Codex history read timed out (${method}).`));
         }, 8000);
         server.stdin.write(JSON.stringify({ id, method, params }) + "\n");
       });
@@ -417,7 +417,7 @@ class CodexReader {
 
   close() {
     this.closed = true;
-    this.fail?.(new Error("Codex 历史读取连接已关闭。"));
+    this.fail?.(new Error("The Codex history connection is closed."));
     return Promise.all(this.retiring);
   }
 }
