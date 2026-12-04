@@ -17,7 +17,7 @@ async function git(cwd, args, timeout = 15000) {
   return stdout;
 }
 
-async function repository(directory) {
+export async function repository(directory) {
   let root;
   try {
     const top = await git(directory, ["rev-parse", "--show-toplevel"]);
@@ -137,7 +137,7 @@ async function isAncestor(directory, commit, head) {
   }
 }
 
-async function summarizeWorktree(item, repo) {
+async function summarizeWorktree(item, repo, includeAll) {
   const tree = repo?.trees?.find(tree => sameTreePath(tree.path, item.path));
   const branch = tree ? tree.branch : item.branch;
   const result = {
@@ -185,6 +185,8 @@ async function summarizeWorktree(item, repo) {
       result.ahead_commits = Number(count.trim());
       result.committed_files = files.slice(0, fileLimit);
       result.committed_files_truncated = files.length > fileLimit;
+    } else if (includeAll) {
+      result.ahead_commits = Number((await git(repo.repoRoot, ["rev-list", "--count", `${mainHead}..${tip}`, "--"])).trim());
     }
     if (result.exists && tree?.head && !sameTreePath(item.path, repo.repoRoot)) result.cleanup_ready = blockers.length === 0;
     else if (sameTreePath(item.path, repo.repoRoot)) blockers.push("main_worktree");
@@ -195,7 +197,7 @@ async function summarizeWorktree(item, repo) {
   return result;
 }
 
-function worktreeUsage(directory, occupancy, bindings) {
+function worktreeUsage(directory, occupancy, bindings, includeOccupants) {
   const resolved = new Map();
   const canonical = path => {
     if (!path || !isAbsolute(path)) return null;
@@ -216,11 +218,13 @@ function worktreeUsage(directory, occupancy, bindings) {
   return item => {
     const path = canonical(item.path);
     let active = 0, bound = 0, unlocated = 0;
+    const occupants = [];
     for (const row of occupancy) {
       const paths = [...pathsOf(row), ...(threadPaths.get(row.thread_id) ?? [])];
       if (path && paths.some(candidate => insideTree(path, candidate))) {
         if (row.kind === "task") active++;
         else bound++;
+        if (includeOccupants) occupants.push({ owner: row.owner, session_name: row.session_name, task_id: row.task_id, state: row.state });
       } else if (row.kind === "binding" && row.thread_id && !paths.length) {
         unlocated++;
       }
@@ -234,22 +238,33 @@ function worktreeUsage(directory, occupancy, bindings) {
     if (ready !== null) ready = blockers.length ? false : true;
     if (unlocated && blockers.length === 1) ready = null;
     return { ...item, cleanup_ready: ready, active_task_count: active, binding_count: bound,
+      ...(includeOccupants && { occupants }),
       ...(unlocated && { unlocated_binding_count: unlocated }) };
   };
 }
 
-export async function worktreeOverview(directory, bindings, readOccupancy) {
+export async function worktreeOverview(directory, bindings, readOccupancy, { includeAll = false, includeOccupants = false } = {}) {
   let current;
   let note;
   try { current = await repository(directory); }
   catch {
     note = "Could not read the repository's Git worktrees. Only bound worktrees are listed.";
   }
-  const items = bindings.filter(binding => binding.worktree)
+  let items = bindings.filter(binding => binding.worktree)
     .map(binding => ({ ...binding.worktree, session_name: binding.session_name }));
-  for (const tree of current?.trees.slice(1) ?? []) {
-    if (!bridgeBranch.test(tree.branch ?? "") || items.some(item => sameTreePath(item.path, tree.path))) continue;
-    items.push({ path: tree.path, branch: tree.branch, repo_root: current.repoRoot, base_commit: null, session_name: null });
+  if (includeAll) {
+    const unique = [];
+    for (const item of items) {
+      const index = unique.findIndex(previous => sameTreePath(previous.path, item.path));
+      if (index < 0) unique.push(item);
+      else if (!unique[index].base_commit && item.base_commit) unique[index] = item;
+    }
+    items = unique;
+  }
+  for (const tree of current?.trees.slice(includeAll ? 0 : 1) ?? []) {
+    if ((!includeAll && !bridgeBranch.test(tree.branch ?? "")) || items.some(item => sameTreePath(item.path, tree.path))) continue;
+    items.push({ path: includeAll ? resolve(tree.path) : tree.path, branch: tree.branch,
+      repo_root: current.repoRoot, base_commit: null, session_name: null });
   }
   const repositories = new Map(current ? [[current.repoRoot, current]] : []);
   const summaries = new Map();
@@ -259,11 +274,11 @@ export async function worktreeOverview(directory, bindings, readOccupancy) {
       repositories.set(item.repo_root, await repository(item.repo_root).catch(error => ({ error })));
     }
     const key = JSON.stringify([item.repo_root, item.path, item.base_commit]);
-    if (!summaries.has(key)) summaries.set(key, await summarizeWorktree(item, repositories.get(item.repo_root)));
+    if (!summaries.has(key)) summaries.set(key, await summarizeWorktree(item, repositories.get(item.repo_root), includeAll));
     const summary = summaries.get(key);
     worktrees.push({ ...summary, session_name: item.session_name, cleanup_blockers: [...summary.cleanup_blockers] });
   }
-  const addUsage = worktreeUsage(directory, readOccupancy(), bindings);
+  const addUsage = worktreeUsage(directory, readOccupancy(), bindings, includeOccupants);
   return {
     worktrees: worktrees.map(addUsage),
     ...(!current && { worktrees_note: note ?? "The workspace is outside a Git repository. Only bound worktrees are listed." }),

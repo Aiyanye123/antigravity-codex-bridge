@@ -8,11 +8,13 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import core from "../core.cjs";
 import { decodeDraftSpec, encodeDraftSpec, materializeDraftSpec } from "../src/draft-specs.mjs";
+import { createLiveProgress, readLiveProgress } from "../src/live-progress.mjs";
 import { outcomePrefixLimit, receiptInstruction } from "../src/receipt.mjs";
 import { ambiguousTaskMatchDetail, bindingStatus, dismissTask, listTasks, readWithRetry, refreshTask } from "../src/task-state.mjs";
 import { planWorktree, worktreeOverview } from "../src/worktree.mjs";
@@ -651,14 +653,14 @@ test("packaged MCP lists workspace Codex models and indexed threads with bounded
         }
         assert.equal(method, "thread/list");
         const expected = { cwd: workspace, archived: false, sortKey: "updated_at", sortDirection: "desc",
-          sourceKinds: ["cli", "vscode", "appServer", "unknown"], modelProviders: [], useStateDbOnly: true };
+          sourceKinds: ["cli", "vscode", "exec", "appServer", "unknown"], modelProviders: [], useStateDbOnly: true };
         if (params.cursor === "no-index") {
           assert.deepEqual(params, { ...expected, limit: 10, cursor: "no-index" });
           throw new Error("state DB unavailable for filtered thread listing");
         }
         if (params.cursor === "thread-page") {
           assert.deepEqual(params, { ...expected, limit: 30, cursor: "thread-page" });
-          return { nextCursor: null, data: [{ id: older, cwd: workspace, name: null, updatedAt: 1699999999, source: "mcp" }] };
+          return { nextCursor: null, data: [{ id: older, cwd: workspace, name: null, updatedAt: 1699999999, source: "exec" }] };
         }
         assert.deepEqual(params, { ...expected, limit: 10, cursor: undefined });
         return { nextCursor: "thread-page", data: [
@@ -722,12 +724,55 @@ test("packaged MCP lists workspace Codex models and indexed threads with bounded
       source: "custom", thread_url: `codex://threads/${thread}`,
     }] });
     assert.deepEqual(await call(threads, { limit: 30, cursor: "thread-page" }), { workspace, next_cursor: null, threads: [{
-      thread_id: older, name: null, updated_at: "2023-11-14T22:13:19.000Z", source: "app_server", thread_url: `codex://threads/${older}`,
+      thread_id: older, name: null, updated_at: "2023-11-14T22:13:19.000Z", source: "exec", thread_url: `codex://threads/${older}`,
     }] });
     await expectError(threads, { cwd: scratch }, /cwd/);
     await expectError(threads, { limit: 31 }, /limit/);
     await expectError(threads, { cursor: "no-index" }, /Codex state index.*state DB unavailable/);
   } finally { await client.close(); }
+});
+
+test("MCP ordinary submit rejects a binding mode change during the Codex lookup", async () => {
+  const statePath = path.join(scratch, "submit-mode-race.sqlite");
+  const threadId = randomUUID();
+  const db = core.openDatabase(statePath);
+  core.saveBinding(db, "owner", "default", threadId, null, scratch, null, "app");
+  const program = `
+    const core = require("./core.cjs");
+    const { DatabaseSync } = require("node:sqlite");
+    const { statePath, threadId, workspace } = ${JSON.stringify({ statePath, threadId, workspace: scratch })};
+    core.CodexReader = class {
+      close() {}
+      async read(method, params) {
+        if (method !== "thread/read" || params.threadId !== threadId) throw new Error("unexpected lookup");
+        const connection = new DatabaseSync(statePath);
+        connection.prepare("UPDATE bindings SET execution_mode = 'cli' WHERE owner = 'owner'").run();
+        connection.close();
+        return { thread: { id: threadId, cwd: workspace } };
+      }
+    };
+    core.queueTask = async () => { throw new Error("queue must not be called"); };
+    process.argv = ["node", "mcp", workspace, statePath, "unused"];
+    require("./mcp.cjs");
+  `;
+  const client = new Client({ name: "mode-race-test", version: "1" });
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
+    for (const args of [{}, { execution_mode: "app" }]) {
+      db.prepare("UPDATE bindings SET execution_mode = 'app' WHERE owner = 'owner'").run();
+      const result = await client.callTool({
+        name: "submit", arguments: { prompt: "Do not dispatch a stale mode", ...args },
+        _meta: { "antigravity.google/root_conversation_id": "owner" },
+      });
+      assert.equal(result.isError, true, JSON.stringify(result));
+      assert.match(result.content[0].text, /execution mode changed before dispatch/);
+      assert.equal(db.prepare("SELECT count(*) AS count FROM tasks").get().count, 0);
+      assert.equal(core.getBinding(db, "owner").execution_mode, "cli");
+    }
+  } finally {
+    await client.close();
+    db.close();
+  }
 });
 
 test("MCP submit, resume, list, dismiss and watch use the original draft without another dispatch", async () => {
@@ -1500,8 +1545,49 @@ test("packaged MCP submits CLI overrides and native images with admission safegu
   }
 });
 
+test("live progress coalesces bursts into an atomic replacement and tolerates unavailable storage", async () => {
+  const stateRoot = mkdtempSync(path.join(scratch, "heartbeat-writer-"));
+  const task = { id: randomUUID(), owner: "owner", session_name: "default", thread_id: randomUUID(), writer_pid: process.pid };
+  const file = path.join(stateRoot, "live-progress", `${task.id}.json`);
+  const heartbeat = createLiveProgress(stateRoot, task);
+  let commandCount = 1;
+  const snapshot = () => ({ threadId: task.thread_id, progress: { command_count: commandCount } });
+  try {
+    heartbeat.update(snapshot);
+    const first = statSync(file, { bigint: true });
+    commandCount = 2;
+    heartbeat.update(snapshot);
+    commandCount = 3;
+    heartbeat.update(snapshot);
+    assert.equal(readLiveProgress(stateRoot, task)?.progress.command_count, 1);
+    let next;
+    for (let retry = 0; retry < 80; retry++) {
+      next = readLiveProgress(stateRoot, task);
+      if (next?.progress.command_count === 3) break;
+      await delay(25);
+    }
+    assert.equal(next?.progress.command_count, 3);
+    assert.notEqual(statSync(file, { bigint: true }).ino, first.ino);
+    assert.equal(readLiveProgress(stateRoot, task, Date.parse(next.updated_at) + 16_000), null);
+    assert.equal(readLiveProgress(stateRoot, { ...task, writer_pid: process.pid + 1 }), null);
+    heartbeat.update(snapshot);
+  } finally { heartbeat.close(); }
+  await delay(325);
+  assert.equal(existsSync(file), false);
+
+  const blockedRoot = mkdtempSync(path.join(scratch, "heartbeat-blocked-"));
+  const blocker = path.join(blockedRoot, "live-progress");
+  writeFileSync(blocker, "not a directory");
+  const blocked = createLiveProgress(blockedRoot, task);
+  assert.doesNotThrow(() => blocked.update(snapshot));
+  assert.doesNotThrow(() => blocked.close());
+  assert.equal(readFileSync(blocker, "utf8"), "not a directory");
+});
+
 test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence", async () => {
   const statePath = path.join(scratch, "direct-progress.sqlite");
+  const image = path.join(scratch, `private-plan-attachment-${"x".repeat(110)}-private-tail.png`);
+  writeFileSync(image, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+x0YQAAAAASUVORK5CYII=", "base64"));
   const db = core.openDatabase(statePath);
   const legacy = insertTask(db, "reported");
   const legacyTools = [{ command: "git status", output: "old result" }];
@@ -1511,10 +1597,18 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
   storeEvidence.run(JSON.stringify({ version: 1, tool_results: legacyTools }), legacyVersioned);
   db.close();
 
+  const heartbeatFile = id => path.join(scratch, "live-progress", `${id}.json`);
+  const terminated = spawnSync(process.execPath, ["-e", ""], { windowsHide: true });
+  assert.equal(terminated.status, 0);
+  const staleId = randomUUID();
+  mkdirSync(path.dirname(heartbeatFile(staleId)), { recursive: true });
+  writeFileSync(heartbeatFile(staleId), JSON.stringify({ task_id: staleId, writer_pid: terminated.pid }));
+
   const codex = `
     const { randomUUID } = require("node:crypto");
     const threadId = randomUUID();
     const turnId = randomUUID();
+    let image;
     const send = value => console.log(JSON.stringify(value));
     const emit = (method, params) => send({ method, params: { threadId, turnId, ...params } });
     const move = { path: "old.txt", kind: { type: "update", move_path: "new.txt" }, diff: "private diff" };
@@ -1528,7 +1622,12 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
       if (method === "initialized") return;
       if (method === "initialize") return send({ id, result: {} });
       if (method === "thread/start") return send({ id, result: { thread: { id: threadId } } });
+      if (method === "turn/interrupt") {
+        send({ id, result: {} });
+        return emit("turn/completed", { turn: { id: turnId, status: "interrupted", items: [] } });
+      }
       if (method === "turn/start") {
+        image = params.input.at(1)?.path;
         if (params.input[0].text.includes("progress fixture")) {
           request(10, "item/commandExecution/requestApproval", {
             itemId: "approval-command", cwd: process.cwd(), command: "git diff", reason: "Inspect staged changes",
@@ -1552,7 +1651,7 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
       }
       if (method !== "turn/steer" || params.expectedTurnId !== turnId) throw new Error("unexpected RPC " + method);
       if (params.input[0].text === "emit progress") {
-        emit("turn/plan/updated", { explanation: "Check files", plan: [{ step: "Inspect changes", status: "inProgress" }] });
+        emit("turn/plan/updated", { explanation: "Check files", plan: [{ step: image ? "Inspect changes " + image : "Inspect changes", status: "inProgress" }] });
         emit("thread/tokenUsage/updated", { tokenUsage: { total: { totalTokens: 90 }, last: { totalTokens: 30 }, modelContextWindow: 2048 } });
         emit("model/rerouted", { fromModel: "requested", toModel: "other-turn", reason: "ignored", turnId: "not-this-turn" });
         emit("model/rerouted", { fromModel: "requested", toModel: "routed", reason: "highRiskCyberActivity" });
@@ -1583,14 +1682,27 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
   `;
   const client = new Client({ name: "direct-progress-test", version: "1" });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
+  const observed = new DatabaseSync(statePath, { readOnly: true });
+  const version = observed.prepare("PRAGMA data_version");
+  const observeTask = observed.prepare("SELECT id, owner, session_name, thread_id, writer_pid FROM tasks WHERE id = ?");
+  const readHeartbeat = async id => {
+    for (let retry = 0; retry < 80; retry++) {
+      const heartbeat = readLiveProgress(scratch, observeTask.get(id));
+      if (heartbeat?.progress.active_operations.some(operation => operation.summary === "git status")) return heartbeat;
+      await delay(25);
+    }
+    assert.fail("The CLI command did not reach the heartbeat file.");
+  };
   const call = async (name, args) => {
     const result = await client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
     assert.ok(!result.isError, JSON.stringify(result.content));
     return result.structuredContent ?? JSON.parse(result.content[0].text);
   };
   let waiting;
+  let shutdownFile;
   try {
-    const initial = await call("submit", { prompt: "progress fixture" });
+    assert.equal(existsSync(heartbeatFile(staleId)), false);
+    const initial = await call("submit", { prompt: "progress fixture", image_paths: [image] });
     const { task_id } = initial;
     assert.equal(initial.state, "waiting_approval");
     assert.deepEqual(initial.approvals, [{
@@ -1624,19 +1736,29 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
     assert.equal(answered.state, "running");
     assert.deepEqual(answered.approvals, []);
     waiting = call("watch", { task_id });
+    const idleVersion = version.get().data_version;
     await call("steer", { task_id, prompt: "emit progress" });
     const { progress } = await call("status", { task_id, include_progress: true });
     assert.equal(progress.available, true);
     assert.equal(progress.can_steer, true);
     assert.equal(progress.can_interrupt, true);
-    assert.deepEqual(progress.plan, { explanation: "Check files", steps: [{ step: "Inspect changes", status: "inProgress" }], truncated: false });
+    assert.deepEqual(progress.plan, { explanation: "Check files", steps: [{ step: "Inspect changes [image path]", status: "inProgress" }], truncated: false });
     assert.deepEqual(progress.active_operations, [{ type: "commandExecution", summary: "git status" }]);
     assert.deepEqual(progress.token_usage, { total: { total_tokens: 90 }, last: { total_tokens: 30 }, model_context_window: 2048 });
     assert.equal(new Date(progress.updated_at).toISOString(), progress.updated_at);
+    const heartbeat = await readHeartbeat(task_id);
+    assert.equal(heartbeat.writer_pid, observeTask.get(task_id).writer_pid);
+    assert.deepEqual(heartbeat.progress.plan, progress.plan);
+    assert.deepEqual(heartbeat.progress.active_operations, progress.active_operations);
+    assert.deepEqual(heartbeat.progress.changed_files, progress.changed_files);
+    assert.equal(heartbeat.progress.command_count, 0);
+    assert.doesNotMatch(JSON.stringify(heartbeat), /private diff|failed\.txt|private-plan-attachment|private-tail/u);
+    assert.equal(version.get().data_version, idleVersion);
     assert.equal((await call("watch", { task_id })).watch_state, "already_watching");
 
     await call("steer", { task_id, prompt: "finish" });
     const receipt = await waiting;
+    assert.equal(existsSync(heartbeatFile(task_id)), false);
     const saved = await call("status", { task_id, include_progress: true, evidence_mode: "full" });
     assert.deepEqual(saved.progress, { available: false, reason: "not_running" });
     const changed = { source: "codex_file_change", entries: [{ path: "old.txt", kind: "update", move_path: "new.txt" }], truncated: false };
@@ -1657,17 +1779,40 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
 
     const { task_id: disconnected } = await call("submit", { prompt: "disconnect fixture", new_chat: true });
     await call("steer", { task_id: disconnected, prompt: "emit progress" });
+    await readHeartbeat(disconnected);
     await call("steer", { task_id: disconnected, prompt: "disconnect" });
     await call("watch", { task_id: disconnected });
     const partial = await call("status", { task_id: disconnected, report_mode: "summary" });
     assert.equal(partial.state, "dispatch_unknown");
+    assert.equal(existsSync(heartbeatFile(disconnected)), false);
     for (const field of ["command_count", "tool_results", "changed_files", "model_reroutes"]) {
       assert.deepEqual(partial[field], receipt[field]);
     }
+
+    const { task_id: interrupted } = await call("submit", { prompt: "interrupt fixture", new_chat: true });
+    await call("steer", { task_id: interrupted, prompt: "emit progress" });
+    await readHeartbeat(interrupted);
+    await call("interrupt", { task_id: interrupted });
+    assert.equal((await call("watch", { task_id: interrupted })).state, "interrupted");
+    assert.equal(existsSync(heartbeatFile(interrupted)), false);
+
+    const { task_id: blocked } = await call("submit", { prompt: "blocked heartbeat fixture", new_chat: true });
+    mkdirSync(heartbeatFile(blocked));
+    await call("steer", { task_id: blocked, prompt: "emit progress" });
+    await call("steer", { task_id: blocked, prompt: "finish" });
+    assert.equal((await call("watch", { task_id: blocked })).state, "no_report");
+    assert.ok(statSync(heartbeatFile(blocked)).isDirectory());
+
+    const { task_id: shutdown } = await call("submit", { prompt: "shutdown fixture", new_chat: true });
+    await call("steer", { task_id: shutdown, prompt: "emit progress" });
+    await readHeartbeat(shutdown);
+    shutdownFile = heartbeatFile(shutdown);
   } finally {
     await client.close();
     await waiting?.catch(() => {});
+    observed.close();
   }
+  assert.equal(existsSync(shutdownFile), false);
 });
 
 test("packaged MCP recovers terminal evidence from App and disconnected CLI history", async t => {

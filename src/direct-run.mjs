@@ -50,9 +50,11 @@ class CodexRpcError extends Error {
 }
 
 export class DirectRun {
-  constructor(codex, cwd, sandbox, onApprovalsChanged) {
+  constructor(codex, cwd, sandbox, onApprovalsChanged, liveProgress) {
     this.cwd = cwd;
     this.onApprovalsChanged = onApprovalsChanged;
+    this.liveProgress = liveProgress;
+    this.heartbeatSnapshot = () => ({ threadId: this.threadId, progress: this.heartbeatProgress() });
     this.sequence = 0;
     this.requests = new Map();
     this.pending = new Map();
@@ -92,6 +94,7 @@ export class DirectRun {
   disconnect(error) {
     if (this.connectionError) return;
     this.connectionError = error;
+    this.liveProgress?.close();
     for (const { reject } of this.requests.values()) reject(error);
     this.requests.clear();
     if (this.completed) this.finish();
@@ -193,7 +196,7 @@ export class DirectRun {
       return;
     }
     if (!this.turnId || this.turnId !== turnId) return;
-    this.recordProgress(method, params);
+    const progressed = this.recordProgress(method, params);
     const item = params.item;
     if (method === "item/started" && toolTypes.has(item?.type)) this.tools.set(item.id, item);
     if (method === "item/completed") {
@@ -210,17 +213,19 @@ export class DirectRun {
         this.finish();
       }
     }
+    if (progressed && !this.completed && !this.stopping) this.liveProgress?.update(this.heartbeatSnapshot);
   }
 
   recordProgress(method, params) {
     switch (method) {
       case "turn/plan/updated": {
         const { explanation, plan = [] } = params;
-        const steps = plan.slice(0, 8);
+        const visibleExplanation = explanation ? this.withoutAttachmentPaths(explanation) : null;
+        const steps = plan.slice(0, 8).map(({ step, status }) => ({ step: this.withoutAttachmentPaths(step), status }));
         this.plan = {
-          explanation: explanation ? excerpt(explanation, 240) : null,
+          explanation: visibleExplanation ? excerpt(visibleExplanation, 240) : null,
           steps: steps.map(({ step, status }) => ({ step: excerpt(step, 120), status })),
-          truncated: (explanation?.length ?? 0) > 240 || steps.length < plan.length || steps.some(({ step }) => step.length > 120),
+          truncated: (visibleExplanation?.length ?? 0) > 240 || steps.length < plan.length || steps.some(({ step }) => step.length > 120),
         };
         break;
       }
@@ -249,6 +254,7 @@ export class DirectRun {
         return;
     }
     this.progressUpdatedAt = new Date().toISOString();
+    return true;
   }
 
   get evidence() {
@@ -272,7 +278,20 @@ export class DirectRun {
     };
   }
 
+  heartbeatProgress() {
+    const { plan, active_operations, active_operations_truncated, token_usage, changed_files, updated_at } = this.progress;
+    const clean = text => text && this.withoutAttachmentPaths(text);
+    return {
+      plan, active_operations, active_operations_truncated, token_usage, updated_at,
+      command_count: this.toolEvidence.commandCount,
+      changed_files: { ...changed_files, entries: changed_files.entries.map(({ path, kind, move_path }) => ({
+        path: clean(path), kind, ...(move_path && { move_path: clean(move_path) }),
+      })) },
+    };
+  }
+
   finish() {
+    this.liveProgress?.close();
     clearTimeout(this.settle);
     const turn = this.completed;
     const final = this.final ?? finalMessage({ items: turn.items ?? [] })?.text;
@@ -349,6 +368,7 @@ export class DirectRun {
 
   async stopTurn() {
     this.stopping = true;
+    this.liveProgress?.close();
     if (this.turnId && !this.completed && !this.closing && !this.connectionError) {
       try {
         await withTimeout(this.interrupt(), 500, "Codex did not confirm the interrupt in time.");
@@ -361,6 +381,7 @@ export class DirectRun {
   }
 
   close(grace = 1500) {
+    this.liveProgress?.close();
     return this.closing ??= this.lifecycle.stop(grace);
   }
 }

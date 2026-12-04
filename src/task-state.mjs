@@ -56,10 +56,13 @@ export function clearExpiredReports(database, stateRoot) {
   }
 }
 
-export function dismissTask(database, owner, id) {
+export function dismissTask(database, owner, id, { preserveWriter = false } = {}) {
   return transaction(database, () => {
     const task = database.prepare("SELECT id, state, detail, session_name, writer_pid FROM tasks WHERE owner = ? AND id = ?").get(owner, id);
     if (!task) throw new Error("This Antigravity conversation has no such bridge task.");
+    if (preserveWriter && task.writer_pid !== null) {
+      throw new Error("Codex CLI 仍占用此任务，请回到原桥接会话处理。");
+    }
     if (task.writer_pid && !releaseAbandonedWriter(database, task)) {
       throw new Error("The CLI task is still running. Use interrupt or wait for it to finish.");
     }
@@ -112,10 +115,10 @@ export function latestTasksBySession(database, owner) {
 export function worktreeOccupancy(database) {
   return database.prepare(`
     SELECT 'binding' AS kind, coalesce(binding.workspace, draft.workspace) AS workspace,
-      binding.worktree_path, binding.thread_id
+      binding.worktree_path, binding.thread_id, binding.owner, binding.session_name, NULL AS task_id, NULL AS state
     FROM bindings AS binding LEFT JOIN tasks AS draft ON draft.id = binding.pending_task_id AND draft.owner = binding.owner
     UNION ALL
-    SELECT 'task', workspace, NULL, thread_id FROM tasks
+    SELECT 'task', workspace, NULL, thread_id, owner, session_name, id, state FROM tasks
     WHERE writer_pid IS NOT NULL OR state IN (${[...ongoing].map(() => "?").join(", ")})
   `).all(...ongoing);
 }

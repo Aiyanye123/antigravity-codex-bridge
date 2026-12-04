@@ -170,9 +170,35 @@ Gemini delegates source edits, code review, builds, tests, work in other folders
 The bridge provides 14 MCP tools. `bind`, `unbind`, `submit`, `status`, `list_tasks`, `recent_replies`, `dismiss`, `resume_draft`, `steer`, `interrupt`, `approve`, and `watch` manage sessions and tasks. Two read-only tools work from the current workspace without a binding.
 
 - `list_codex_models` shows the effective model settings and the configured provider's catalog. By default, available reasoning efforts and service tiers are lists of names. Use `detail: "full"` to get the description objects. Pagination is the same in both views.
-- `list_codex_threads` shows recent unarchived sessions recorded in the local Codex index for this exact workspace. It can include sessions saved under other accounts and returns titles and links you can use with `bind`. The index can lag behind recent activity. If it is unavailable, the tool reports the error.
+- `list_codex_threads` shows recent unarchived sessions recorded in the local Codex index for this exact workspace, including sessions from `codex exec`. It can include sessions saved under other accounts and returns titles and links you can use with `bind`. The index can lag behind recent activity. If it is unavailable, the tool reports the error.
 
 `dismiss`, `resume_draft`, `recent_replies`, `list_codex_models`, and `list_codex_threads` load on demand through Antigravity's local schema cache and `call_mcp_tool`. The other tools are loaded eagerly, and `watch` runs in the background. Rerun the installer for the same scope and restart Antigravity to pick up these settings.
+
+### Local CLI and TUI
+
+Run `npm link` in the bridge checkout to make `agydex` available on your PATH. Then open a terminal in your project and run `agydex` for the interactive interface, or `agydex sessions` and `agydex models` for direct queries. You can also run `node /path/to/antigravity-codex-bridge/tui.mjs` from your project, or `npm run tui -- --workspace <project>` from the bridge checkout.
+
+The tool looks for `codex_bridge` in the workspace's `.agents/mcp_config.json` first, then in `~/.gemini/config/mcp_config.json`. Use `--scope project` or `--scope global` to select a specific configuration. The TUI header shows the source. You can also set `--workspace <directory>`, `--state-db <existing-file>`, `--codex <program>`, and `--default-mode app|cli`.
+
+| Commands | What they do |
+| --- | --- |
+| `sessions`, `bind <thread-link-or-UUID>`, `unbind --yes`, `mode app\|cli` | Inspect and manage bindings. Add `--owner <code>` from `sessions` to distinguish conversations and `--session <name>` to select a named session. |
+| `tasks`, `resume <task-id>`, `dismiss <task-id> --yes`, `replies <thread-id>` | Read saved task states and report paths, reopen the original App draft, stop tracking, or preview recent replies. Send a reopened draft in a single window. Codex may continue a dispatched task after tracking stops. |
+| `threads`, `models`, `worktrees` | Browse Codex chats, inspect the model catalog, and check worktree occupancy and cleanup blockers. Use `threads --directory <path> --query <keyword>` to filter the current page for a linked worktree. `threads` and `models` accept `--cursor`. |
+
+Add `--json` to the commands in the table for machine-readable output. The TUI starts on Home by default, with shortcuts for Bind, Sessions, Worktree, Settings, and Monitor at the top. Type `/` to open the command menu. `Tab` completes commands or moves between the input, shortcuts, list, and action buttons. In a business view, typing filters the loaded rows, and `Esc` clears the filter or returns Home. Click shortcuts and actions in terminals with mouse support. Type `/quit` or press `Ctrl+C` to exit. In standalone Git Bash on Windows, use `winpty node ...` if native Node does not detect a terminal.
+
+At 96 columns or wider, business views open as a split workbench. Drag the divider to set the ratio, release to save it, or double-click to restore 55/45. Narrow terminals stack the list and overview. Sessions show the three latest tasks and their saved commands, exit codes, and file changes. Tasks show the report summary, export path, and saved tool records. Click the overview or focus it with `Tab` to scroll longer records. From Sessions, **Bind** or **Change binding** opens one picker for browsing Codex chats or pasting a link or UUID.
+
+Sessions lists bound chats by default. Use **Show unbound** at the bottom to view older slots, or use `/bind` to pick any idle slot. When Home, Sessions, or Tasks is idle, the TUI checks SQLite about every four seconds and only redraws what changed. Use `/refresh` to recheck chat titles, Git worktree scope, and report export paths. Use the task and copy buttons for actions on the selected row.
+
+Run `agydex monitor` or choose **Monitor** / `/monitor` inside the TUI to see live task activity across Antigravity chats and Codex sessions. Select a session to see its commands, plan, and latest result. Command previews show the underlying command when a shell wrapper can be recognized. The monitor reads SQLite and local CLI heartbeat files. App mode shows task state and elapsed time. **Pause animation** keeps live updates running. Run `agydex monitor --demo` or `/monitor demo` to simulate three concurrent sessions in memory. The demo can start without a bridge database.
+
+Open `/theme` to preview the eight palettes alongside sample code, a diff, and the current logo. Press `Enter` to save or `Esc` to revert. New profiles start with Mist Blue and the pixel bridge. In `/settings`, choose a category, switch between English and Simplified Chinese, or add a local PNG, JPG, or BMP wallpaper. The terminal renders wallpaper at two vertical samples per cell, with brightness from 10% to 40%. Windows uses System.Drawing. On macOS or Linux, use ffmpeg, ImageMagick, or Python 3 with Pillow. **Terminal background** selects the transparent theme and generates a Windows Terminal profile snippet for the original image. Preferences live in `~/.config/agy-bridge/tui-settings.json` or the file set by `AGY_BRIDGE_TUI_CONFIG`.
+
+The local manager leaves dispatch, live progress and approvals, steering, interruption, and watching to the original bridge. Binding changes are refused while the session or either Codex thread is busy. Worktree inspection is read-only.
+
+In **Logo style → Custom logo**, use a UTF-8 `.txt` file or a local PNG, JPG, JPEG, or BMP. A transparent PNG preserves the cutout in the Home screen and the settings preview.
 
 ## Completion, files, and local data
 

@@ -2,7 +2,13 @@
   "name": "antigravity-codex-bridge",
   "version": "0.1.0",
   "private": true,
+  "bin": {
+    "agydex": "./tui.mjs",
+    "agy-bridge": "./tui.mjs"
+  },
   "scripts": {
+    "tui": "node tui.mjs",
+    "monitor": "node tui.mjs monitor",
     "build": "esbuild src/mcp-entry.mjs --bundle --platform=node --target=node22 --format=cjs --external:./core.cjs --minify --legal-comments=eof --outfile=mcp.cjs"
   },
   "dependencies": {

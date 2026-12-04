@@ -170,9 +170,35 @@ App 和 CLI 模式任务的 `watch` 终态回执与 `status(report_mode: "summar
 桥接提供 14 个 MCP 工具。`bind`、`unbind`、`submit`、`status`、`list_tasks`、`recent_replies`、`dismiss`、`resume_draft`、`steer`、`interrupt`、`approve` 和 `watch` 用于会话和任务操作。另有两个只读工具，可以在当前工作区直接使用，无需先绑定会话。
 
 - `list_codex_models` 显示当前生效的模型设置和对应提供商的模型目录。默认用名称列表显示可用推理强度与服务档位。用 `detail: "full"` 可获取带说明的完整对象，两种格式使用相同的分页方式。查询不会更改设置。
-- `list_codex_threads` 从 Codex 本地索引查找工作目录与当前工作区完全匹配的近期未归档会话，返回标题和可用于 `bind` 的链接。列表也可能包含使用其他账号时保存在本机的会话。索引可能滞后于最新活动，不可用时工具会报错。
+- `list_codex_threads` 从 Codex 本地索引查找工作目录与当前工作区完全匹配的近期未归档会话，包括 `codex exec` 创建的会话。工具返回标题和可用于 `bind` 的链接。列表也可能包含使用其他账号时保存在本机的会话。索引可能滞后于最新活动，不可用时工具会报错。
 
 `dismiss`、`resume_draft`、`recent_replies`、`list_codex_models`、`list_codex_threads` 通过 Antigravity 的本地 schema 缓存和 `call_mcp_tool` 按需加载。其余工具预加载，`watch` 继续在后台运行。已有安装可在原范围重跑安装器，再重启 Antigravity 加载新配置。
+
+### 本地终端 CLI 与 TUI
+
+在桥接器目录执行一次 `npm link`。然后切到项目目录，直接运行 `agydex` 打开交互界面，也可用 `agydex sessions`、`agydex models` 直接查询。无需链接时，可以在项目目录运行 `node <桥接器目录>/tui.mjs`，或在桥接器目录运行 `npm run tui -- --workspace <项目目录>`。
+
+工具优先从工作区的 `.agents/mcp_config.json` 查找 `codex_bridge`，没有项目配置项时再查 `~/.gemini/config/mcp_config.json`。可用 `--scope project` 或 `--scope global` 指定配置，顶栏会显示所用来源。也可以指定 `--workspace <目录>`、`--state-db <已有数据库文件>`、`--codex <程序>` 和 `--default-mode app|cli`。
+
+| 子命令 | 用途 |
+| --- | --- |
+| `sessions`、`bind <链接或 UUID>`、`unbind --yes`、`mode app\|cli` | 查看、改绑、解绑和切换模式。多个 Antigravity 对话时，用 `--owner <短码>` 选择，可从 `sessions` 查短码。具名会话用 `--session <名称>` 指定。 |
+| `tasks`、`resume <任务 ID>`、`dismiss <任务 ID> --yes`、`replies <会话 ID>` | 查看记录中的任务状态和报告路径、重开原草稿、停止跟踪或预览近期回复。重开后只在一个窗口发送。停止跟踪后，已派出的任务可能仍在 Codex 中运行。 |
+| `threads`、`models`、`worktrees` | 查看 Codex 会话、模型目录、工作树占用及清理阻塞项。`threads --directory <目录> --query <关键词>` 可筛选关联工作树中的当前页。`threads` 和 `models` 都支持用 `--cursor` 翻页。 |
+
+表中的子命令都支持 `--json`。交互界面默认打开首页，顶部提供「绑定会话」「查看会话」「Worktree」「设置」「实时监控」。输入 `/` 打开命令菜单，`Tab` 补全命令或在输入栏、顶部按钮、列表、动作栏之间切换焦点。在业务列表输入文字即可筛选已加载的记录，`Esc` 清空筛选或返回首页。也可以用鼠标点击操作按钮。输入 `/quit` 或按 `Ctrl+C` 退出。在 Windows 的独立 Git Bash 窗口中，如果原生 Node 没有识别到终端，可用 `winpty node ...` 进入交互模式。
+
+终端宽度达到 96 列时，业务页面显示为双栏工作台。拖动分隔线调整比例，松开时保存，双击恢复为 55:45。窄窗口将列表与记录概览上下排列。「会话」直接显示最近三条任务及已保存的命令、退出码和改动路径。「任务与草稿」显示报告摘要、导出路径和该任务的工具记录。点选概览或用 `Tab` 聚焦即可滚动查看。「绑定会话」与「更换绑定」均可在同一个弹窗中浏览 Codex 会话，或粘贴链接或 UUID。
+
+「会话」默认只列出已绑定的会话。可用底部「显示未绑定」查看历史槽位，或通过 `/bind` 直接选择任意空闲槽位。首页、会话、任务页空闲时约每四秒检查一次 SQLite，只重绘有变化的行。用 `/refresh` 重新查询会话标题、Git 工作树范围和报告导出路径。重开草稿、停止跟踪和复制等操作可从对应视图的按钮执行。
+
+运行 `agydex monitor`，或在 TUI 顶栏点「实时监控」或输入 `/monitor`，即可查看 Antigravity 对话和 Codex 会话的实时任务动态。选中会话可查看命令、计划和最近结果。命令预览会略去可识别的外层 Shell 包装。监控只读 SQLite 和本地 CLI 进度心跳。App 模式显示任务状态与用时。暂停动画后仍会接收状态更新。运行 `agydex monitor --demo` 或输入 `/monitor demo` 可看三个会话并行执行的纯内存回放，演示可以在没有桥接数据库的目录启动。
+
+打开 `/theme`，可以结合代码、差异和徽标预览八套配色。按 `Enter` 保存，按 `Esc` 恢复。新配置默认使用雾蓝深空和像素桥。`/settings` 按分类组织外观、壁纸、徽标和语言等选项。支持本地 PNG、JPG、BMP 壁纸，纵向每个终端字符采样两次，亮度可设为 10% 至 40%。Windows 使用 System.Drawing，macOS 或 Linux 可用 ffmpeg、ImageMagick 或带 Pillow 的 Python 3。「高清终端背景配置」可切换到透明主题，并生成能复制到 Windows Terminal 的原图配置片段。偏好保存在 `~/.config/agy-bridge/tui-settings.json`，也可通过 `AGY_BRIDGE_TUI_CONFIG` 指定文件。
+
+派单、实时进度和审批、追加指令、中断与等待回执由原桥接处理。会话或相关 Codex 会话被占用时，管理工具会拒绝改绑、解绑或切换模式。工作树检查只读。
+
+在「徽标样式 → 自定义徽标」中可以选择 UTF-8 `.txt`、PNG、JPG、JPEG 或 BMP。推荐透明底 PNG，首页和设置预览都会保留透明区域。
 
 ## 完成通知、文件和本地数据
 

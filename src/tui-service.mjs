@@ -1,0 +1,432 @@
+import { lstatSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import core from "../core.cjs";
+import { listCodexModels, listCodexThreads } from "./codex-discovery.mjs";
+import { prepareAppDraft } from "./draft-specs.mjs";
+import { managedChild, managedDirectory, readTaskFileIdentity, sameTaskFileIdentity,
+  taskFileIdentity, taskFileLocation } from "./managed-files.mjs";
+import { excerpt, outcomePrefixLimit, parseOutcome, recentReplies } from "./receipt.mjs";
+import { decodeTurnEvidence } from "./turn-evidence.mjs";
+import { ambiguousTaskMatchDetail, dismissTask, ongoing, refreshTask, worktreeOccupancy } from "./task-state.mjs";
+import { inspectWorktree, repository, worktreeOverview } from "./worktree.mjs";
+import { displayCommand } from "./tui-command.mjs";
+
+const { bindingWorktree, getBinding, sameWorkspace, saveBinding, threadIdFrom, transaction, workspacePath } = core;
+const busyStates = [...ongoing];
+const stateParams = busyStates.map(() => "?").join(", ");
+const taskColumns = `id, owner, session_name, workspace, thread_id, execution_mode, state, created_at, updated_at,
+  substr(detail, 1, 500) AS detail, substr(report, 1, ${outcomePrefixLimit + 1}) AS report_prefix`;
+export const cliFallbackNote = "如果 Codex App 仍占用此会话，下次符合条件的派单会自动回退到 App 队列。";
+export const draftNote = "已重开原草稿，请仅在一个窗口点发送。";
+export const dismissNote = "已停止跟踪。已派出的任务可能仍在 Codex 中运行。";
+const changed = "绑定已变更，请刷新列表后重试。";
+
+function inside(root, directory) {
+  const path = relative(root, directory);
+  return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+}
+
+function knownPath(directory) {
+  if (!directory || !isAbsolute(directory)) return null;
+  try { return workspacePath(directory); }
+  catch { return resolve(directory); }
+}
+
+function parseThread(value) {
+  try { return threadIdFrom(value); }
+  catch { throw new Error("请输入完整的 Codex 会话链接或 UUID。"); }
+}
+
+function compact(text, limit = 240) {
+  return excerpt((text ?? "").replace(/\s+/gu, " ").trim(), limit).replaceAll("\n", " ");
+}
+
+function reportPath(stateRoot, task) {
+  const { bucket, short, full } = taskFileLocation(task);
+  const directory = managedDirectory(stateRoot, ["reports", bucket]);
+  if (!directory) return null;
+  for (const name of [full, short]) {
+    const file = managedChild(directory, name);
+    const identity = readTaskFileIdentity(file, lstatSync(file, { throwIfNoEntry: false }), bucket, name);
+    if (sameTaskFileIdentity(identity, taskFileIdentity(task))) return file;
+  }
+  return null;
+}
+
+function taskSummary(stateRoot, { report_prefix: report, detail, tool_results_json: json, ...task }, findReport = reportPath) {
+  const result = parseOutcome(task.state, report);
+  return { ...task, detail: compact(detail), outcome: result?.outcome ?? null,
+    summary: compact(result?.summary || detail || report), report_file: findReport(stateRoot, task),
+    ...(json !== undefined && { evidence: taskEvidence(json) }) };
+}
+
+function taskEvidence(json) {
+  try {
+    const stored = decodeTurnEvidence(json);
+    if (!stored) return null;
+    return {
+      commands: (stored.tool_results ?? []).filter(item => typeof item?.command === "string").map(item => ({
+        command: compact(displayCommand(item.display_command || item.command), 160), exit_code: item.exit_code,
+      })),
+      files: (stored.changed_files?.entries ?? []).filter(item => typeof item?.path === "string"),
+      truncated: stored.command_count > stored.tool_results?.length || Boolean(stored.changed_files?.truncated),
+    };
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof TypeError) return { unreadable: true };
+    throw error;
+  }
+}
+
+function relatedBindings(database, threadIds) {
+  return database.prepare(`
+    SELECT * FROM bindings WHERE thread_id IN (SELECT value FROM json_each(?)) ORDER BY owner, session_name
+  `).all(threadIds);
+}
+
+function busyReasons(database, owner, sessionName, threadIds) {
+  const inScope = "((owner = ? AND session_name = ?) OR thread_id IN (SELECT value FROM json_each(?)))";
+  const inputs = [owner, sessionName, threadIds];
+  const blockers = database.prepare(`
+    SELECT
+      EXISTS(SELECT 1 FROM bindings WHERE pending_task_id IS NOT NULL AND ${inScope}) AS pending,
+      EXISTS(SELECT 1 FROM tasks WHERE writer_pid IS NOT NULL AND ${inScope}) AS writer,
+      EXISTS(SELECT 1 FROM tasks WHERE ${inScope} AND state IN (${stateParams})) AS active
+  `).get(...inputs, ...inputs, ...inputs, ...busyStates);
+  const reasons = [];
+  if (blockers.pending) reasons.push("有首个任务等待发送或确认");
+  if (blockers.writer) reasons.push("Codex CLI 仍占用会话，请回到原桥接会话处理");
+  if (blockers.active) reasons.push("有桥接任务尚未结束");
+  return reasons;
+}
+
+export function openTuiService(config, { readOnly = false, reader, openDesktop = core.startDesktop } = {}) {
+  if (!statSync(config.stateDb, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`找不到桥接数据库 ${config.stateDb}`);
+  }
+  const database = new DatabaseSync(config.stateDb, { readOnly });
+  try {
+    database.exec("PRAGMA busy_timeout = 1000");
+    database.prepare("SELECT execution_mode, workspace, worktree_path FROM bindings LIMIT 0");
+    database.prepare(`SELECT ${taskColumns}, writer_pid, draft_prompt FROM tasks LIMIT 0`);
+  } catch (error) {
+    database.close();
+    throw new Error("无法读取桥接数据库。请确认所选数据库由当前版本的桥接器使用。", { cause: error });
+  }
+  reader ??= new core.CodexReader(config.codex, { cwd: config.workspace });
+  const stateRoot = dirname(config.stateDb);
+  let cachedScope;
+  let threadNames = new Map();
+  let pollDb;
+  let dataVersion;
+  let lastPoll;
+
+  async function workspaceScope() {
+    const repo = await repository(config.workspace).catch(error => {
+      if (error.code === "ENOENT" && error.path === "git") return null;
+      throw error;
+    });
+    const roots = [config.workspace];
+    const branches = [];
+    for (const tree of repo?.trees ?? []) {
+      const directory = knownPath(tree.path);
+      if (!directory || tree.bare) continue;
+      branches.push({ directory, branch: tree.branch });
+      if (!inside(directory, config.workspace)) roots.push(directory);
+    }
+    branches.sort((a, b) => b.directory.length - a.directory.length);
+    const paths = new Map();
+    const locate = (directory, local) => {
+      if (!directory || !isAbsolute(directory)) return null;
+      if (paths.has(directory)) return paths.get(directory);
+      if (local) return resolve(directory);
+      const path = knownPath(directory);
+      paths.set(directory, path);
+      return path;
+    };
+    cachedScope = {
+      roots,
+      branch(directory, local) {
+        const path = locate(directory, local);
+        if (!path) return null;
+        return branches.find(tree => inside(tree.directory, path))?.branch ?? null;
+      },
+      includes(row, local) {
+        return [row.workspace, row.worktree_path].some(path => {
+          const directory = locate(path, local);
+          return directory && roots.some(root => inside(root, directory));
+        });
+      },
+    };
+    return cachedScope;
+  }
+
+  async function readThread(threadId) {
+    const { thread } = await reader.read("thread/read", { threadId, includeTurns: false });
+    if (thread?.id !== threadId || !thread.cwd) throw new Error("找不到带本地工作目录的 Codex 会话。");
+    return { directory: workspacePath(thread.cwd), title: compact(thread.name, 120) };
+  }
+
+  function bindingRows(db = database, onlyBound = false) {
+    return db.prepare(`
+      SELECT binding.*, coalesce(binding.workspace, draft.workspace, (
+        SELECT workspace FROM tasks WHERE owner = binding.owner AND session_name = binding.session_name
+        ORDER BY rowid DESC LIMIT 1
+      )) AS known_workspace
+      FROM bindings AS binding LEFT JOIN tasks AS draft ON draft.id = binding.pending_task_id AND draft.owner = binding.owner
+      ${onlyBound ? "WHERE binding.thread_id IS NOT NULL" : ""}
+      ORDER BY owner, session_name
+    `).all();
+  }
+
+  function slots(scope, { db = database, includeDetails = false, local = false } = {}) {
+    const result = [];
+    const seen = new Set();
+    const add = (owner, sessionName, binding, directory) => {
+      const ids = JSON.stringify(binding?.thread_id ? [binding.thread_id] : []);
+      const reasons = busyReasons(db, owner, sessionName, ids);
+      result.push({ owner, session_name: sessionName, binding, workspace: directory,
+        thread_id: binding?.thread_id ?? null, execution_mode: binding?.execution_mode ?? config.defaultMode,
+        busy: reasons.length > 0, busy_reasons: reasons,
+        ...(includeDetails && { branch: scope.branch(directory, local) ?? binding?.worktree_branch }) });
+    };
+    for (const { known_workspace: directory, ...binding } of bindingRows(db)) {
+      seen.add(JSON.stringify([binding.owner, binding.session_name]));
+      if (!scope.includes({ ...binding, workspace: directory }, local)) continue;
+      add(binding.owner, binding.session_name, binding, directory);
+    }
+    const history = db.prepare("SELECT owner, session_name, workspace FROM tasks ORDER BY rowid DESC").iterate();
+    for (const task of history) {
+      const key = JSON.stringify([task.owner, task.session_name]);
+      if (!seen.has(key) && scope.includes(task, local)) {
+        seen.add(key);
+        add(task.owner, task.session_name, null, task.workspace);
+      }
+    }
+    const owners = [...new Set(result.map(row => row.owner))];
+    for (const row of result) {
+      let length = 8;
+      while (length < row.owner.length && owners.some(owner => owner !== row.owner && owner.startsWith(row.owner.slice(0, length)))) length++;
+      row.owner_short = row.owner.slice(0, length);
+    }
+    return result;
+  }
+
+  function sessionRows(scope, { db = database, includeDetails = false, local = false, findReport } = {}) {
+    const recent = db.prepare(`
+      SELECT ${taskColumns}${includeDetails ? ", tool_results_json" : ""}
+      FROM tasks WHERE owner = ? AND session_name = ? ORDER BY rowid DESC LIMIT 3
+    `);
+    return slots(scope, { db, includeDetails, local }).map(row => ({ ...row,
+      recent_tasks: recent.all(row.owner, row.session_name).map(task => taskSummary(stateRoot, task, findReport)),
+    }));
+  }
+
+  function withSessionNames(rows) {
+    return rows.map(row => ({ ...row, name: threadNames.get(row.thread_id) ||
+      row.recent_tasks.find(task => task.summary)?.summary || basename(row.workspace ?? config.workspace) }));
+  }
+
+  async function sessions({ includeDetails = false } = {}) {
+    const rows = sessionRows(await workspaceScope(), { includeDetails });
+    const ids = [...new Set(rows.map(row => row.thread_id).filter(Boolean))];
+    threadNames = new Map(await Promise.all(ids.map(async id => [id, await readThread(id).then(thread => thread.title, () => "")])));
+    return withSessionNames(rows);
+  }
+
+  async function selectSlot(owner, sessionName, { allowNew = false } = {}) {
+    const rows = slots(await workspaceScope());
+    const owners = [...new Set(rows.map(row => row.owner))];
+    const matches = owners.includes(owner) ? [owner] : owners.filter(id => !owner || id.startsWith(owner));
+    if (matches.length === 1) {
+      const slot = rows.find(row => row.owner === matches[0] && row.session_name === sessionName);
+      if (slot) return slot;
+    }
+    // A known full conversation UUID can also bind an empty slot with no task history.
+    const id = matches.length === 1 ? matches[0] : owner;
+    if (allowNew && matches.length <= 1 && id &&
+        (matches.length === 1 || /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) &&
+        !getBinding(database, id, sessionName)) {
+      return { owner: id, session_name: sessionName, binding: null };
+    }
+    if (matches.length > 1) throw new Error("有多个 Antigravity 对话匹配，请用 --owner 指定会话列表中的短码或完整 ID。");
+    throw new Error("在当前工作区找不到这个会话。请先运行 sessions 确认会话名和短码。");
+  }
+
+  async function changeBinding(slot, action, value) {
+    const { owner, session_name: sessionName, binding } = slot;
+    const threadId = action === "bind" ? parseThread(value) : binding?.thread_id;
+    if (action === "mode" && !["app", "cli"].includes(value)) throw new Error("模式只能选 app 或 cli。");
+    const threadIds = JSON.stringify([...new Set([binding?.thread_id, threadId].filter(Boolean))]);
+    const current = () => {
+      const row = getBinding(database, owner, sessionName);
+      return row ? { ...row } : null;
+    };
+    const checkIdle = () => {
+      const reasons = busyReasons(database, owner, sessionName, threadIds);
+      if (reasons.length) throw new Error(`会话暂时无法变更。 ${reasons.join("。")}。`);
+    };
+    if (!isDeepStrictEqual(current(), binding)) throw new Error(changed);
+    checkIdle();
+    if (action !== "bind" && !threadId) throw new Error("这个会话还没有绑定 Codex 会话。");
+    const related = relatedBindings(database, threadIds);
+    let thread, worktree;
+    if (action === "bind") {
+      thread = await readThread(threadId);
+      const scope = await workspaceScope();
+      if (!scope.includes({ workspace: thread.directory })) throw new Error("目标 Codex 会话不在当前工作区或关联工作树下。");
+      worktree = await inspectWorktree(thread.directory);
+      const previous = bindingWorktree(binding);
+      if (worktree && previous && sameWorkspace(worktree.path, previous.path)) worktree.base_commit = previous.base_commit;
+    }
+    return transaction(database, () => {
+      if (!isDeepStrictEqual(current(), binding) || !isDeepStrictEqual(relatedBindings(database, threadIds), related)) {
+        throw new Error(changed);
+      }
+      checkIdle();
+      if (action === "bind") {
+        saveBinding(database, owner, sessionName, threadId, null, thread.directory, worktree, binding?.execution_mode ?? config.defaultMode);
+      } else if (action === "unbind") {
+        database.prepare("DELETE FROM bindings WHERE owner = ? AND session_name = ?").run(owner, sessionName);
+      } else {
+        database.prepare("UPDATE bindings SET execution_mode = ? WHERE owner = ? AND session_name = ?").run(value, owner, sessionName);
+      }
+      const result = current();
+      const messages = { bind: "已绑定 Codex 会话。", unbind: "已解绑。", mode: `已切换为 ${value === "cli" ? "CLI" : "App"} 模式。` };
+      return { owner, session_name: sessionName, thread_id: result?.thread_id ?? null,
+        execution_mode: result?.execution_mode ?? null, message: messages[action],
+        ...(action === "mode" && value === "cli" && { note: cliFallbackNote }) };
+    });
+  }
+
+  function taskRows(scope, limit, { db = database, includeDetails = false, local = false, findReport } = {}) {
+    const result = [];
+    const columns = taskColumns + (includeDetails ? ", tool_results_json" : "");
+    for (const task of db.prepare(`SELECT ${columns} FROM tasks ORDER BY rowid DESC`).iterate()) {
+      if (!scope.includes(task, local)) continue;
+      result.push(taskSummary(stateRoot, task, findReport));
+      if (result.length === limit) break;
+    }
+    return result;
+  }
+
+  async function tasks(limit, options) {
+    return taskRows(await workspaceScope(), limit, options);
+  }
+
+  function poll(view, previousRows, taskLimit) {
+    const scope = cachedScope;
+    if (!scope) return null;
+    // Keep polling read-only with a zero busy timeout so writers never block the TUI.
+    pollDb ??= new DatabaseSync(config.stateDb, { readOnly: true });
+    dataVersion ??= pollDb.prepare("PRAGMA data_version");
+    const { data_version: version } = dataVersion.get();
+    if (lastPoll?.version === version && lastPoll.scope === scope && lastPoll.view === view) return null;
+
+    let rows;
+    if (view !== "home") {
+      const previousTasks = view === "sessions" ? previousRows.flatMap(row => row.recent_tasks) : previousRows;
+      // Report exports live on disk. Retain paths checked by a full refresh.
+      const reports = new Map(previousTasks.map(task => [task.id, task.report_file]));
+      const options = { db: pollDb, includeDetails: true, local: true, findReport: (_, task) => reports.get(task.id) ?? null };
+      rows = view === "sessions" ? withSessionNames(sessionRows(scope, options)) : taskRows(scope, taskLimit, options);
+    }
+    const boundCount = view === "sessions" ? rows.filter(row => row.thread_id).length :
+      bindingRows(pollDb, true).filter(row => scope.includes({ ...row, workspace: row.known_workspace }, true)).length;
+    lastPoll = { version, scope, view };
+    return { boundCount, rows };
+  }
+
+  async function scopedTask(id) {
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) throw new Error("请输入完整的任务 ID。");
+    const scope = await workspaceScope();
+    const task = database.prepare("SELECT * FROM tasks WHERE id = ?").get(id.toLowerCase());
+    if (!task || !scope.includes(task)) throw new Error("在当前工作区找不到这个任务。");
+    return task;
+  }
+
+  async function resume(id) {
+    const { id: taskId } = await scopedTask(id);
+    const readPending = () => database.prepare(`
+      SELECT task.* FROM tasks AS task JOIN bindings AS binding
+        ON binding.owner = task.owner AND binding.session_name = task.session_name AND binding.pending_task_id = task.id
+      WHERE task.id = ? AND task.state = 'awaiting_send' AND task.execution_mode = 'app'
+        AND task.thread_id IS NULL AND task.writer_pid IS NULL AND binding.thread_id IS NULL
+    `).get(taskId);
+    const task = readPending();
+    if (!task) throw new Error("只能重开仍在等待发送的 App 草稿。");
+    await refreshTask(database, reader, task, new Set());
+    const pending = readPending();
+    if (!pending) throw new Error("原草稿已发送或状态已变更。请查看原任务。");
+    if (pending.detail === ambiguousTaskMatchDetail || pending.detail?.includes("无法唯一匹配")) {
+      throw new Error("多个 Codex 会话匹配这个任务，请先确认原草稿。");
+    }
+    if (!pending.draft_prompt) throw new Error("找不到原草稿内容，请检查 Codex App 中原先打开的窗口。");
+    const { uri, ...spec } = prepareAppDraft(database, stateRoot, pending);
+    if (!readPending()) throw new Error("草稿状态已变更。请查看原任务。");
+    let state = "awaiting_send";
+    let message = draftNote;
+    try { await openDesktop(uri); }
+    catch (error) {
+      if (error.code !== "APP_OPEN_UNCONFIRMED") throw new Error(`无法打开 Codex App。 ${error.message}`, { cause: error });
+      state = "dispatch_unknown";
+      message = "无法确认草稿窗口已打开。请检查 Codex App，并仅在一个窗口点发送。";
+    }
+    const update = database.prepare(`
+      UPDATE tasks SET state = ?, detail = ? WHERE id = ? AND state = 'awaiting_send' AND thread_id IS NULL
+        AND writer_pid IS NULL AND EXISTS (SELECT 1 FROM bindings WHERE owner = tasks.owner
+        AND session_name = tasks.session_name AND pending_task_id = tasks.id AND thread_id IS NULL)
+    `).run(state, message, task.id);
+    if (!update.changes) message += " 原任务状态已变更，请刷新任务列表。";
+    return { task_id: task.id, state: database.prepare("SELECT state FROM tasks WHERE id = ?").get(task.id)?.state,
+      ...spec, message };
+  }
+
+  return {
+    sessions, selectSlot, changeBinding, tasks, resume, poll,
+    async dismiss(id) {
+      const task = await scopedTask(id);
+      dismissTask(database, task.owner, task.id, { preserveWriter: true });
+      const { state } = database.prepare("SELECT state FROM tasks WHERE id = ?").get(task.id);
+      const message = state === "cancelled" ? "已放弃草稿，请在 Codex App 中关闭预填窗口。" :
+        state === "dismissed" ? dismissNote : "任务已结束，可查看已有记录。";
+      return { task_id: task.id, state, message };
+    },
+    async replies(value, limit = 3) {
+      const threadId = parseThread(value);
+      const scope = await workspaceScope();
+      const thread = await readThread(threadId);
+      if (!scope.includes({ workspace: thread.directory })) throw new Error("这个 Codex 会话不在当前工作区或关联工作树下。");
+      const replies = await recentReplies(reader, threadId, limit, new AbortController().signal);
+      return { thread_id: threadId, replies: replies.map(reply => ({ ...reply, reply: compact(reply.reply, 400) })) };
+    },
+    async threadDirectories() {
+      const scope = await workspaceScope();
+      return scope.roots.filter(path => statSync(path, { throwIfNoEntry: false })?.isDirectory());
+    },
+    async threads({ directory = config.workspace, limit = 20, cursor, query = "" } = {}) {
+      const scope = await workspaceScope();
+      if (!scope.includes({ workspace: directory })) throw new Error("只能浏览当前工作区及关联工作树。");
+      const page = await listCodexThreads(reader, workspacePath(directory), { cursor, limit });
+      const filter = query.toLowerCase();
+      return { ...page, threads: page.threads.filter(row => `${row.name ?? ""} ${row.thread_id}`.toLowerCase().includes(filter)) };
+    },
+    models: ({ cursor, limit = 30 } = {}) => listCodexModels(reader, config.workspace, { cursor, limit }),
+    async worktrees({ includeDetails = false } = {}) {
+      const scope = await workspaceScope();
+      const bindings = bindingRows().filter(row => scope.includes({ ...row, workspace: row.known_workspace }))
+        .map(row => ({ ...row, workspace: row.known_workspace, worktree: bindingWorktree(row) }));
+      return worktreeOverview(config.workspace, bindings, () => worktreeOccupancy(database),
+        { includeAll: true, includeOccupants: includeDetails });
+    },
+    stopReading: () => reader.close(),
+    async close() {
+      try { await reader.close(); }
+      finally {
+        pollDb?.close();
+        database.close();
+      }
+    },
+  };
+}

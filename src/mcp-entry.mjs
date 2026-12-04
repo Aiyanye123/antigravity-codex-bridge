@@ -12,12 +12,13 @@ import {
 } from "./task-state.mjs";
 import { excerpt, parseOutcome, receiptInstruction, recentReplies, reportFields } from "./receipt.mjs";
 import { exportReport } from "./report-files.mjs";
-import { decodeDraftSpec, draftUriLimit, encodeDraftSpec, materializeDraftSpec } from "./draft-specs.mjs";
+import { draftUri, draftUriLimit, encodeDraftSpec, prepareAppDraft } from "./draft-specs.mjs";
 import { addWorktree, inspectWorktree, planWorktree, worktreeEnvironment, worktreeOverview } from "./worktree.mjs";
 import { DirectRun, threadHasActiveWriter } from "./direct-run.mjs";
 import { listCodexModels, listCodexThreads, validateModelOverrides } from "./codex-discovery.mjs";
 import { validateImagePaths } from "./image-input.mjs";
 import { encodeLiveEvidence, evidenceFields } from "./turn-evidence.mjs";
+import { clearAbandonedLiveProgress, createLiveProgress } from "./live-progress.mjs";
 
 const {
   bindingWorktree, CodexReader, defaultSession, getBinding, markAccepted, openDatabase, queueTask,
@@ -31,6 +32,7 @@ const workspace = workspacePath(directory);
 const database = openDatabase(statePath);
 const stateRoot = statePath === ":memory:" ? null : dirname(resolve(statePath));
 clearExpiredReports(database, stateRoot);
+clearAbandonedLiveProgress(stateRoot);
 const reader = new CodexReader(codex, { cwd: workspace });
 const server = new McpServer({ name: "agy-codex-bridge", version: "0.1.0" }, {
   instructions: "Use bridge tools directly.",
@@ -222,19 +224,6 @@ function setBindingMode(owner, sessionName, threadId, mode) {
     .run(mode, owner, sessionName, threadId);
 }
 
-function draftUri(directory, message) {
-  return `codex://threads/new?${new URLSearchParams({ path: directory, prompt: message })}`;
-}
-
-function prepareAppDraft(task) {
-  if (!task.draft_prompt) throw new Error("The original draft is unavailable. Check the original task.");
-  const spec = decodeDraftSpec(task.draft_prompt);
-  if (spec) return materializeDraftSpec(database, stateRoot, task, spec, draftUri);
-  const uri = draftUri(task.workspace, task.draft_prompt);
-  if (uri.length > draftUriLimit) throw new Error(`The original draft URL exceeds ${draftUriLimit} characters. Check the original task.`);
-  return { uri };
-}
-
 function assertBindSlot(binding, threadId) {
   if (binding?.pending_task_id) {
     throw new Error("The target session already has a pending first task. Check, resume, or explicitly dismiss it before binding and dispatching.");
@@ -262,6 +251,8 @@ function createTask(id, owner, sessionName, prompt, target, explicitNewChat, pen
       saveBinding(database, owner, sessionName, target.threadId, null, target.directory, worktree, savedMode);
     } else if (!explicitNewChat && (binding?.thread_id ?? null) !== target.threadId) {
       throw new Error("The binding changed before dispatch. Verify the target chat.");
+    } else if (target.threadId && binding.execution_mode !== target.savedMode) {
+      throw new Error("The target session's execution mode changed before dispatch. Verify the mode and retry.");
     }
     if (binding?.pending_task_id) {
       const pending = taskById(owner, binding.pending_task_id);
@@ -384,7 +375,8 @@ async function launchDirect(owner, sessionName, task, target, { sandbox, approva
     const validatedModel = (model || effort) && !target.threadId
       ? await validateDirectModel(target.directory, { model, effort }) : undefined;
     assertRunning();
-    run = new DirectRun(codex, target.directory, sandbox, approvals => storeApprovals(task.id, approvals));
+    const liveProgress = createLiveProgress(stateRoot, { id: task.id, owner, session_name: sessionName });
+    run = new DirectRun(codex, target.directory, sandbox, approvals => storeApprovals(task.id, approvals), liveProgress);
     directRuns.set(task.id, run);
     const turnId = await run.start({
       threadId: target.threadId, taskId: task.id, message: task.message, sandbox, approvalPolicy,
@@ -566,7 +558,8 @@ server.registerTool("submit", {
   const boundWorktree = boundThread ? await inspectWorktree(boundThread.directory) : null;
   const actualWorkspace = boundThread?.directory ??
     (threadId ? await readDispatchWorkspace(threadId, binding.workspace, mode) : worktree?.path ?? workspace);
-  const target = { directory: actualWorkspace, threadId, worktree, mode, requestedMode, bindSession: Boolean(bindThreadId), boundWorktree };
+  const target = { directory: actualWorkspace, threadId, worktree, mode, requestedMode, savedMode: binding?.execution_mode,
+    bindSession: Boolean(bindThreadId), boundWorktree };
   const task = createTask(id, owner, sessionName, prompt, target, newChat, binding?.pending_task_id);
   if (task.pending) {
     return reportStatus(task.pending, null, {
@@ -610,7 +603,7 @@ server.registerTool("submit", {
     if (threadId) await queueTask(codex, actualWorkspace, threadId, task.message);
     else {
       if (getBinding(database, owner, sessionName)?.pending_task_id !== task.id) throw new Error("The parallel session changed. The App draft was not opened.");
-      const { uri, ...fields } = prepareAppDraft(taskById(owner, task.id));
+      const { uri, ...fields } = prepareAppDraft(database, stateRoot, taskById(owner, task.id));
       draftSpec = fields;
       await startDesktop(uri);
     }
@@ -769,7 +762,7 @@ server.registerTool("resume_draft", {
     throw new Error(ambiguousTaskMatchDetail);
   }
   if (!task.draft_prompt) throw new Error("This older draft has no saved text. Send the original draft in Codex App, or dismiss it and dispatch a new task.");
-  const { uri, ...draftSpec } = prepareAppDraft(task);
+  const { uri, ...draftSpec } = prepareAppDraft(database, stateRoot, task);
   let state = "awaiting_send";
   let detail = "The original draft was reopened. Click Send in only one window.";
   try { await startDesktop(uri); }
@@ -889,6 +882,9 @@ server.server.onclose = stopBridge;
 process.stdin.once("end", stopBridge);
 process.on("SIGINT", stopBridge);
 process.on("SIGTERM", stopBridge);
+process.once("exit", () => {
+  for (const run of directRuns.values()) run.liveProgress?.close();
+});
 server.connect(new StdioServerTransport()).catch((error) => {
   process.stderr.write(`AGY Codex Bridge: ${error.message}\n`);
   process.exitCode = 1;

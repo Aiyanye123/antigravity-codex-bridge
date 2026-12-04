@@ -9,6 +9,19 @@ const draftPrefix = "AGY_DRAFT_SPEC_V1 ";
 const terminal = new Set(["reported", "no_report", "failed", "interrupted"]);
 export const draftUriLimit = 20_000;
 
+export function draftUri(directory, message) {
+  return `codex://threads/new?${new URLSearchParams({ path: directory, prompt: message })}`;
+}
+
+export function prepareAppDraft(database, stateRoot, task) {
+  if (!task.draft_prompt) throw new Error("The original draft is unavailable. Check the original task.");
+  const spec = decodeDraftSpec(task.draft_prompt);
+  if (spec) return materializeDraftSpec(database, stateRoot, task, spec);
+  const uri = draftUri(task.workspace, task.draft_prompt);
+  if (uri.length > draftUriLimit) throw new Error(`The original draft URL exceeds ${draftUriLimit} characters. Check the original task.`);
+  return { uri };
+}
+
 export function encodeDraftSpec(body, filename = "") {
   return `${draftPrefix}${filename}\n${body}`;
 }
@@ -27,7 +40,7 @@ function shortDraft(id, file, body) {
   return `[AGY Codex task: ${id}]\n\n${preview}\n\nRead the full specification file below and follow its instructions.\n${file}${receiptInstruction}`;
 }
 
-export function materializeDraftSpec(database, stateRoot, task, spec, draftUri) {
+export function materializeDraftSpec(database, stateRoot, task, spec, makeUri = draftUri) {
   if (!stateRoot) throw new Error("A bridge state directory is required to save long draft specifications.");
   const location = taskFileLocation(task);
   const identity = taskFileIdentity(task);
@@ -70,7 +83,7 @@ export function materializeDraftSpec(database, stateRoot, task, spec, draftUri) 
       name = occupied ? location.full : location.short;
     }
     const file = managedChild(expectedDirectory, name);
-    const uri = draftUri(task.workspace, shortDraft(task.id, file, spec.body));
+    const uri = makeUri(task.workspace, shortDraft(task.id, file, spec.body));
     if (uri.length > draftUriLimit) throw new Error(`The shortened App draft URL still exceeds ${draftUriLimit} characters because of the workspace and specification paths. Use a shorter workspace path or CLI mode.`);
     if (!spec.filename) database.prepare("UPDATE tasks SET draft_prompt = ? WHERE id = ?").run(encodeDraftSpec(spec.body, name), task.id);
     return { name, file, uri };
