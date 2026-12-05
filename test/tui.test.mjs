@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, truncateSync, writeFi
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
+import { DatabaseSync } from "node:sqlite";
 import { setImmediate, setTimeout } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
@@ -245,6 +246,51 @@ test("binding mutations recheck occupancy and snapshots across SQLite connection
   assert.equal((await write("bind", target)).thread_id, target);
   assert.equal((await write("mode", "app")).execution_mode, "app");
   assert.equal((await write("unbind")).thread_id, null);
+});
+
+test("first-time binding candidates require a saved agydex conversation in scope", async t => {
+  const stateDb = join(scratch, "first-bind.sqlite");
+  const db = core.openDatabase(stateDb);
+  t.after(() => db.close());
+
+  const conversationIndex = join(scratch, "conversation-index.sqlite");
+  const index = new DatabaseSync(conversationIndex);
+  const conversations = new Map();
+  const rootOwner = randomUUID();
+  const linkedOwner = randomUUID();
+  const closedOwner = randomUUID();
+  try {
+    index.exec(`CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY, workspace_uris TEXT, agent_name TEXT, parent_conversation_id TEXT,
+      last_modified_time INTEGER
+    )`);
+    const insert = index.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)");
+    for (const [owner, directory, agent, status, parent] of [
+      [rootOwner, workspace, "agydex", "active", null],
+      [linkedOwner, linked, "agydex", "active", null],
+      [randomUUID(), workspace, "other-agent", "active", null],
+      [randomUUID(), workspace, null, "active", null],
+      [closedOwner, workspace, "agydex", "idle", null],
+      [randomUUID(), scratch, "agydex", "active", null],
+      [randomUUID(), workspace, "agydex", "active", rootOwner],
+    ]) {
+      insert.run(owner, JSON.stringify([pathToFileURL(directory).href]), agent, parent, -conversations.size);
+      conversations.set(owner, { status, title: "agydex" });
+    }
+  } finally {
+    index.close();
+  }
+
+  const service = openTuiService({ stateDb, workspace, codex: "unused", defaultMode: "app" }, {
+    conversationIndex, readConversations: async () => conversations, reader: { close() {} },
+  });
+  t.after(() => service.close());
+  const candidates = await service.sessions({ includeNew: true });
+  assert.deepEqual(candidates.map(row => [row.owner, row.session_name, row.binding]), [
+    [rootOwner, "default", null], [linkedOwner, "default", null], [closedOwner, "default", null],
+  ]);
+  assert.deepEqual(await service.sessions(), []);
+  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM bindings").get().total, 0);
 });
 
 function terminal(columns = 80, rows = 24, settingsFile = join(scratch, "settings", `${randomUUID()}.json`)) {
@@ -1170,12 +1216,15 @@ test("binding wizard pastes or selects a Codex thread and shows mode and unbind 
   assert.match(io.frame(), /38;2;173;194;220;49m1\/2/u);
   assert.match(io.frame(), /38;2;98;124;154;49m╭/u);
   assert.match(io.frame(), /48;2;28;49;72m +/u);
-  await click(io, "绑定会话");
-  assert.match(io.frame(), /\[已绑定\] 空闲对话/u);
-  assert.match(io.frame(), /\[未绑定\] 未配置会话/u);
-  await click(io, "未配置会话");
-  assert.match(io.frame(), /绑定 fresh/u);
+  await click(io, "绑定会话", 0, span => span.y === 2);
+  assert.match(io.frame(), /目标 Codex 会话/u);
+  await click(io, "目标 Codex 会话", 0, span => span.y < 9);
+  await io.send("\r");
+  assert.match(io.frame(), /选择未绑定的桥接会话/u);
+  assert.match(io.frame(), /fresh +· +abcdefgh/u);
+  assert.doesNotMatch(io.frame(), /空闲对话|忙碌对话|未配置会话/u);
   await io.send("\x1b");
+  await click(io, "查看会话");
   await click(io, "更换绑定");
   assert.match(io.frame(), /更换绑定 · default/u);
   assert.match(io.frame(), /48;2;16;25;37m│ {64}│/u);
@@ -1192,14 +1241,14 @@ test("binding wizard pastes or selects a Codex thread and shows mode and unbind 
   await click(io, "查看会话");
   await click(io, "显示未绑定 (1)");
   assert.match(io.frame(), /隐藏未绑定/u);
-  await click(io, "未配置会话");
-  await click(io, "绑定会话");
+  await click(io, "fresh", 0, span => span.y < 10);
+  await click(io, "绑定会话", 0, span => span.y > 2);
   assert.match(io.frame(), /绑定 fresh/u);
   assert.match(io.frame(), /浏览 Codex 会话/u);
   assert.match(io.frame(), /粘贴链接或 UUID/u);
   await io.send("\x1b");
   await click(io, "隐藏未绑定");
-  assert.doesNotMatch(io.frame(), /未配置会话/u);
+  assert.doesNotMatch(io.frame(), /fresh/u);
   await io.send("/");
   assert.match(io.frame(), /斜杠命令/u);
   assert.match(io.frame(), /48;2;16;25;37m│ {64}│/u);

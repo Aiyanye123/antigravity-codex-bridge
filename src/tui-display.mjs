@@ -35,6 +35,16 @@ export function cleanupText(row, t = chinese) {
   return t(row.cleanup_ready ? "当前检查未发现阻塞项" : "清理状态待确认");
 }
 
+export function bridgeOpenStatus(row, t = chinese) {
+  if (row.antigravity?.status === "active") return t("对话已打开");
+  if (row.antigravity?.status === "idle") return t("对话未打开");
+  return t("打开状态未知");
+}
+
+export function bridgeActivity(row) {
+  return row.recent_tasks?.find(task => task.state === "reported" && task.summary)?.summary || row.antigravity?.title;
+}
+
 export function rowTitle(board, row, t = chinese, locale = "zh-CN") {
   switch (board) {
     case "sessions": return [row.name, row.session_name, mode(row.execution_mode),
@@ -51,6 +61,7 @@ export function rowDetails(board, row, t = chinese, locale = "zh-CN") {
   switch (board) {
     case "sessions": return [
       [row.thread_id ? "codex://threads/" + row.thread_id : t("待绑定"), row.workspace].filter(Boolean).join("  "),
+      [bridgeOpenStatus(row, t), row.antigravity?.title].filter(Boolean).join("  ·  "),
       ...(row.busy ? [row.busy_reasons.map(reason => t(reason)).join(t("。"))] : []),
       ...row.recent_tasks.map(task => [t(state(task.state)), task.summary].filter(Boolean).join("  ·  ")),
     ];
@@ -97,7 +108,8 @@ export function workbenchDetails(board, row, t, locale, plain) {
     case "sessions": {
       const latest = row.recent_tasks ?? [];
       return [
-        [plain(row.name), "strong"],
+        [plain(row.thread_id ? row.name : row.session_name), "strong"],
+        wrapped([bridgeOpenStatus(row, t), row.owner_short, plain(row.antigravity?.title)].filter(Boolean).join(" · ")),
         wrapped(row.thread_id ? `codex://threads/${row.thread_id}` : t("待绑定")),
         wrapped(row.workspace || t("未知")),
         [[`[${mode(row.execution_mode)}]`, t(row.busy ? "忙" : row.thread_id ? "空闲" : "未绑定"), row.branch]

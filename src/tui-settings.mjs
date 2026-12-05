@@ -31,10 +31,20 @@ export const logoNames = { pixel: "彩色像素", braille: "Braille 点阵", blo
 export const defaultSettings = Object.freeze({
   theme: "mist-blue", background: "", logo: "pixel", logoFile: "",
   startup: "home", homeButtons: true, density: "comfortable", mouse: true,
-  language: "zh-CN", imageFile: "", brightness: 18, splitRatio: 55,
+  language: "zh-CN", imageFile: "", brightness: 18, splitRatio: 55, refreshSeconds: 4,
 });
 export const clampSplit = value => Math.max(30, Math.min(70, Math.round(value)));
 const hexColor = /^#[a-f0-9]{6}$/i;
+const maxRefreshSeconds = Math.floor(2_147_483_647 / 1000);
+const validRefreshSeconds = value => Number.isInteger(value) && value >= 1 && value <= maxRefreshSeconds;
+
+export function parseRefreshInterval(input) {
+  const [, amount, unit = "s"] = /^(\d+)\s*(s|sec|seconds?|m|min|minutes?|秒|分钟)?$/iu.exec(input.trim()) ?? [];
+  const minutes = unit === "分钟" || unit.toLowerCase().startsWith("m");
+  const seconds = Number(amount) * (minutes ? 60 : 1);
+  if (!validRefreshSeconds(seconds)) throw new Error("请输入有效的刷新间隔，例如 30s、2m、30秒 或 2分钟。");
+  return seconds;
+}
 
 export function settingsPath(home = homedir()) {
   return resolve(process.env.AGY_BRIDGE_TUI_CONFIG || join(home, ".config", "agy-bridge", "tui-settings.json"));
@@ -62,6 +72,10 @@ export function loadSettings(file) {
     imageFile: typeof stored.imageFile === "string" ? stored.imageFile : "",
     brightness: imageBrightness.includes(stored.brightness) ? stored.brightness : defaultSettings.brightness,
     splitRatio: Number.isFinite(stored.splitRatio) ? clampSplit(stored.splitRatio) : defaultSettings.splitRatio,
+    refreshSeconds: validRefreshSeconds(stored.refreshSeconds) ? stored.refreshSeconds : defaultSettings.refreshSeconds,
+    ...(Array.isArray(stored.archivedBridgeSessions) && {
+      archivedBridgeSessions: stored.archivedBridgeSessions.filter(key => typeof key === "string"),
+    }),
   }, notice: "" };
 }
 

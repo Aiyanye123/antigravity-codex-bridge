@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
-import { cleanupText, rowDetails, rowTitle, tabs } from "./tui-display.mjs";
+import { bridgeActivity, bridgeOpenStatus, cleanupText, rowDetails, rowTitle, tabs } from "./tui-display.mjs";
 import { cleanLine, copyText, editLine, frameWriter, startTerminal } from "./tui-terminal.mjs";
-import { clampSplit, defaultSettings, loadLogo, loadSettings, logoNames, saveSettings, settingsPath, themes, validateBackground } from "./tui-settings.mjs";
+import { clampSplit, defaultSettings, loadLogo, loadSettings, logoNames, parseRefreshInterval,
+  saveSettings, settingsPath, themes, validateBackground } from "./tui-settings.mjs";
 import { actions, settingGroups, topActions, renderTui } from "./tui-view.mjs";
 import { backgroundCache, imageBrightness, localImagePath, terminalBackgroundSnippet } from "./tui-background.mjs";
 import { logoCache } from "./tui-logo.mjs";
@@ -11,7 +12,7 @@ import { openMonitorData } from "./tui-monitor-data.mjs";
 import { createMonitor } from "./tui-monitor.mjs";
 
 const commands = [
-  ["home", "返回首页"], ["sessions", "管理桥接会话"], ["bind", "选择空闲会话并绑定"], ["unbind", "选择会话并确认解绑"],
+  ["home", "返回首页"], ["sessions", "管理桥接会话"], ["bind", "选择 Codex 会话并绑定"], ["unbind", "选择会话并确认解绑"],
   ["mode", "切换 App 或 CLI"], ["threads", "浏览本地 Codex 会话"], ["models", "查看模型和推理强度"],
   ["worktrees", "检查工作树与清理阻塞项"], ["tasks", "查看任务与草稿"], ["theme", "实时预览主题"],
   ["settings", "自定义外观和启动偏好"], ["monitor", "查看实时星树监控"], ["refresh", "刷新当前面板"], ["help", "查看快捷键"],
@@ -41,7 +42,7 @@ export function parseTuiCommand(text) {
 
 export async function runTui(service, config, {
   input = process.stdin, output = process.stdout, lifecycle = process, clipboard = copyText, settingsFile = settingsPath(),
-  sampleBackground, sampleLogo, pollInterval = 4000, startupView, monitorDemo = false, connect,
+  sampleBackground, sampleLogo, pollInterval, startupView, monitorDemo = false, connect,
   getMonitorConfig = () => config, openMonitor = openMonitorData, monitorPollInterval, animationInterval, monitorClock,
 } = {}) {
   const initial = loadSettings(settingsFile);
@@ -70,6 +71,7 @@ export async function runTui(service, config, {
   let directory = config.workspace;
   let provider;
   let nextCursor;
+  let loadedMoreThreads = false;
   let boundCount;
   let bindingTarget;
   let prompt;
@@ -81,6 +83,7 @@ export async function runTui(service, config, {
   let needsLoad = false;
   let exited = false;
   let pollTimer;
+  let refreshing;
   let monitorWarning;
   let frame;
   let dirty = true;
@@ -133,7 +136,8 @@ export async function runTui(service, config, {
   }
 
   function startPolling() {
-    if (!pollTimer && pollInterval > 0 && service?.poll) pollTimer = setInterval(poll, pollInterval).unref();
+    const interval = pollInterval ?? saved.refreshSeconds * 1000;
+    if (!pollTimer && interval > 0 && service?.poll) pollTimer = setInterval(poll, interval).unref();
   }
 
   async function management() {
@@ -182,6 +186,9 @@ export async function runTui(service, config, {
       { ...item("homeButtons", "首页快捷按钮", "", "首页保留 / 命令入口。", "toggle"), enabled: appearance.homeButtons },
       item("density", "列表密度", appearance.density === "comfortable" ? "舒展" : "紧凑", "调整业务列表的行间距。"),
       { ...item("mouse", "终端鼠标", "", "切换鼠标点击和滚轮上报。键盘始终可用。", "toggle"), enabled: appearance.mouse },
+      item("refreshSeconds", "自动刷新间隔", appearance.refreshSeconds % 60 === 0 ?
+        t("{0} 分钟", appearance.refreshSeconds / 60) : t("{0} 秒", appearance.refreshSeconds),
+        "设置会话、绑定候选和任务的刷新频率，例如 30 秒或 2 分钟。", "button"),
     ];
     return [
       item("reset", "恢复默认设置", "", "立即保存默认外观和操作偏好。", "button"),
@@ -192,7 +199,7 @@ export async function runTui(service, config, {
   function visibleRows() {
     if (settingsActive()) return settingRows();
     if (view === "monitor") return [];
-    const records = view === "sessions" && !showUnbound ? rows.filter(row => row.thread_id) : rows;
+    const records = view === "sessions" ? rows.filter(row => !hiddenByArchive(row) && (showUnbound || row.thread_id)) : rows;
     if (!query || view === "home") return records;
     const term = query.toLowerCase();
     return records.filter(row => [rowTitle(view, row, t, appearance.language), ...rowDetails(view, row, t, appearance.language)]
@@ -201,14 +208,33 @@ export async function runTui(service, config, {
 
   function restoreSelection(previous) {
     const current = visibleRows();
-    const index = previous ? current.findIndex(row => view === "sessions" ?
-      row.owner === previous.owner && row.session_name === previous.session_name : row.id === previous.id) : -1;
+    const index = previous ? current.findIndex(row => {
+      if (view === "sessions") return sameBridgeSession(row, previous);
+      if (view === "threads") return row.thread_id === previous.thread_id;
+      return row.id === previous.id;
+    }) : -1;
     scroll.index = index >= 0 ? index : Math.min(scroll.index, Math.max(0, current.length - 1));
     if (index < 0) detailScroll.offset = 0;
   }
 
+  function sameBridgeSession(row, other) {
+    return row.owner === other.owner && row.session_name === other.session_name;
+  }
+
   function unboundCount() {
-    return view === "sessions" ? rows.filter(row => !row.thread_id).length : 0;
+    return view === "sessions" ? rows.filter(row => !row.thread_id && !hiddenByArchive(row)).length : 0;
+  }
+
+  function archiveKey(row) {
+    return JSON.stringify([config.stateDb, row.owner, row.session_name]);
+  }
+
+  function isArchived(row) {
+    return saved.archivedBridgeSessions?.includes(archiveKey(row)) ?? false;
+  }
+
+  function hiddenByArchive(row) {
+    return !row.busy && row.antigravity?.status === "idle" && isArchived(row);
   }
 
   function menuEntries(value) {
@@ -224,7 +250,7 @@ export async function runTui(service, config, {
     if (!reuseAssets) background = backgrounds.read(appearance, columns, height);
     frame = renderTui(columns, height, {
       board: board(), rows: visibleRows(), scroll: settingsScroll(), category: currentCategory(),
-      categoryCounts: [Object.keys(themes).length + (themePreview ? 0 : 1), 4, Object.keys(logoNames).length + 1, 5, 2],
+      categoryCounts: [Object.keys(themes).length + (themePreview ? 0 : 1), 4, Object.keys(logoNames).length + 1, 6, 2],
       context: view === "threads" ? directory :
         view === "models" && provider ? t("提供方 {0}", provider) : view === "worktrees" ? t("只读检查") : "",
       workspace: config.workspace, scope: config.scope, defaultMode: config.defaultMode, settings: appearance, logo, boundCount,
@@ -273,9 +299,10 @@ export async function runTui(service, config, {
         .map(row => board === "threads" ? { ...row, workspace: directory } : row);
       rows = [...(append ? rows : []), ...page];
       nextCursor = result.next_cursor !== cursor ? result.next_cursor : null;
+      if (board === "threads") loadedMoreThreads = append;
       if (board === "models") provider = result.configured.model_provider;
     } else if (board === "home" || board === "sessions") {
-      const sessions = await service.sessions({ includeDetails: board === "sessions" });
+      const sessions = await service.sessions({ includeDetails: board === "sessions", includeAntigravity: board === "sessions" });
       boundCount = sessions.filter(row => row.thread_id).length;
       if (scroll === targetScroll && board === "sessions") rows = sessions;
     } else {
@@ -286,8 +313,47 @@ export async function runTui(service, config, {
   }
 
   function poll() {
-    if (exited || active || modal || prompt || drag || themePreview || composer.text || !liveBoards.has(view)) return;
-    try {
+    if (exited || active || refreshing || prompt || drag || themePreview || composer.text) return;
+    if (modal && !modal.reload) return;
+    if (!modal && !liveBoards.has(view) && (view !== "threads" || loadedMoreThreads)) return;
+
+    const currentScroll = scroll;
+    const currentModal = modal;
+    const currentComposer = composer;
+    const stillCurrent = () => !exited && !active && !prompt && !drag && !themePreview &&
+      scroll === currentScroll && modal === currentModal && composer === currentComposer;
+    refreshing = refresh(stillCurrent, currentModal).catch(error => {
+      if (!stillCurrent()) return;
+      if ([5, 6].includes(error.errcode & 255)) return;
+      const warning = t("本地状态刷新失败。 {0}", serviceMessage(t, error.message));
+      if (notice !== warning) {
+        notice = warning;
+        draw(false, true);
+      }
+    }).finally(() => { refreshing = undefined; });
+  }
+
+  async function refresh(stillCurrent, currentModal) {
+    if (currentModal) {
+      const entries = await currentModal.reload();
+      if (!stillCurrent() || isDeepStrictEqual(entries, currentModal.entries)) return;
+      const selected = currentModal.entries[currentModal.scroll.index]?.value;
+      const index = selected ? entries.findIndex(entry => sameBridgeSession(entry.value, selected)) : -1;
+      currentModal.entries = entries;
+      if (index >= 0) currentModal.scroll.index = index;
+    } else if (view === "threads") {
+      const previousRows = rows;
+      const result = await service.threads({ directory, refreshScope: false });
+      if (!stillCurrent() || rows !== previousRows) return;
+      const page = result.threads.map(row => ({ ...row, workspace: directory }));
+      if (isDeepStrictEqual(page, rows) && result.next_cursor === nextCursor) return;
+      const previous = visibleRows()[scroll.index];
+      rows = page;
+      nextCursor = result.next_cursor;
+      restoreSelection(previous);
+    } else {
+      if (view === "sessions") await service.refreshAntigravity?.();
+      if (!stillCurrent()) return;
       const snapshot = service.poll(view, rows, taskLimit);
       if (!snapshot) return;
       const changed = snapshot.rows && !isDeepStrictEqual(snapshot.rows, rows);
@@ -299,15 +365,8 @@ export async function runTui(service, config, {
         restoreSelection(previous);
         if (focus.area === "history" && !unboundCount()) focus = { area: "list", index: 0 };
       }
-      draw(false, true);
-    } catch (error) {
-      if ([5, 6].includes(error.errcode & 255)) return;
-      const warning = t("本地状态刷新失败。 {0}", serviceMessage(t, error.message));
-      if (notice !== warning) {
-        notice = warning;
-        draw(false, true);
-      }
     }
+    draw(false, true);
   }
 
   function queueLoad() {
@@ -319,6 +378,7 @@ export async function runTui(service, config, {
 
   function navigate(board, keepBinding = false, demo = false) {
     if (themePreview) closeTheme();
+    if (!keepBinding) bindingTarget = undefined;
     if (view === board) {
       if (board === "monitor" && demo) monitor.enter(true);
       return;
@@ -341,7 +401,7 @@ export async function runTui(service, config, {
       scroll = freshScroll(Object.keys(themes).indexOf(saved.theme));
     }
     nextCursor = undefined;
-    if (!keepBinding) bindingTarget = undefined;
+    loadedMoreThreads = false;
     notice = bindingTarget ? t("为 {0} 选择 Codex 会话，再按 Enter 或点击绑定。", bindingTarget.session_name) : "";
     if (board === "monitor") monitor.enter(demo);
     else queueLoad();
@@ -365,18 +425,25 @@ export async function runTui(service, config, {
   }
 
   function persist(fields) {
-    const updated = { ...saved, ...fields };
+    const { archivedBridgeSessions } = loadSettings(settingsFile).settings;
+    const updated = { ...saved, archivedBridgeSessions, ...fields };
+    const intervalChanged = updated.refreshSeconds !== saved.refreshSeconds;
     saveSettings(settingsFile, updated);
     saved = updated;
+    if (intervalChanged && pollInterval === undefined) {
+      clearInterval(pollTimer);
+      pollTimer = undefined;
+      startPolling();
+    }
     if (fields.splitRatio !== undefined) splitRatio = updated.splitRatio;
     applied(saved);
     terminal.setMouse(saved.mouse);
     notice = t("设置已保存。");
   }
 
-  function choose(entries, title, submit, { index = 0, hover, cancel, hint, anchor } = {}) {
-    if (!entries.length) throw new Error("没有可选记录。");
-    modal = { kind: "pick", title: t(title), entries, scroll: freshScroll(index), submit, hover, cancel, hint, anchor };
+  function choose(entries, title, submit, { index = 0, hover, cancel, hint, anchor, reload, emptyLabel } = {}) {
+    if (!entries.length && !emptyLabel) throw new Error("没有可选记录。");
+    modal = { kind: "pick", title: t(title), entries, scroll: freshScroll(index), submit, hover, cancel, hint, anchor, reload, emptyLabel };
   }
 
   function editChoices(key, title, entries, live = false) {
@@ -416,6 +483,8 @@ export async function runTui(service, config, {
         });
       case "startup": return editChoices(key, "启动视图", [["home", "首页"], ["sessions", "会话"]], true);
       case "density": return editChoices(key, "列表密度", [["comfortable", "舒展"], ["compact", "紧凑"]], true);
+      case "refreshSeconds": return ask("自动刷新间隔（例如 30s 或 2m）", value =>
+        persist({ refreshSeconds: parseRefreshInterval(value) }), { initial: `${saved.refreshSeconds}s` });
       case "homeButtons":
       case "mouse": return persist({ [key]: !saved[key] });
       case "reset": return persist(defaultSettings);
@@ -504,20 +573,17 @@ export async function runTui(service, config, {
   async function change(slot, name, value) {
     const result = await service.changeBinding(slot, name, value);
     bindingTarget = undefined;
+    if (view === "threads" && name === "bind" && !slot.thread_id) navigate("sessions");
+    else if (view === "sessions" || view === "home") await load();
     notice = serviceMessage(t, result.message);
     if (result.note) notice += " " + serviceMessage(t, result.note);
-    if (view === "sessions" || view === "home") await load();
   }
 
   function pasteBinding(slot) {
     ask("Codex 会话链接或 UUID", value => operate(() => change(slot, "bind", value)));
   }
 
-  function chooseSource(slot, value) {
-    if (value) {
-      operate(() => change(slot, "bind", value));
-      return;
-    }
+  function chooseSource(slot) {
     choose([{ value: "browse", label: t("浏览 Codex 会话") }, { value: "paste", label: t("粘贴链接或 UUID") }],
       t(slot.thread_id ? "更换绑定 · {0}" : "绑定 {0}", slot.session_name), source => {
         if (source === "paste") pasteBinding(slot);
@@ -529,7 +595,7 @@ export async function runTui(service, config, {
       });
   }
 
-  function chooseSessions(test, title, submit, focused) {
+  function chooseSessions(test, title, submit, { focused, includeNew = false } = {}) {
     if (focused && test(focused)) {
       submit(focused);
       return;
@@ -537,13 +603,38 @@ export async function runTui(service, config, {
     const origin = scroll;
     operate(async () => {
       const connected = await management();
-      const sessions = (await connected.sessions()).filter(test);
-      if (scroll !== origin || modal || prompt) return;
-      if (!sessions.length) throw new Error("当前工作区没有符合条件的会话。");
-      choose(sessions.map(slot => ({ value: slot,
-        label: `[${t(slot.thread_id ? "已绑定" : "未绑定")}] ${rowTitle("sessions", slot, t, appearance.language)}`,
-      })), title, submit);
+      const loadEntries = async refreshScope => {
+        const sessions = await connected.sessions({ includeAntigravity: true, includeNew, refreshScope });
+        return sessions.filter(test).map(slot => ({ value: slot,
+          label: slot.thread_id ? `[${t("已绑定")}] ${rowTitle("sessions", slot, t, appearance.language)}` :
+            [slot.session_name, slot.owner_short, bridgeOpenStatus(slot, t), bridgeActivity(slot)].filter(Boolean).join("  ·  "),
+        }));
+      };
+      const entries = await loadEntries(true);
+      if (exited || scroll !== origin || modal || prompt) return;
+      if (!entries.length && !includeNew) throw new Error("当前工作区没有符合条件的会话。");
+      choose(entries, title, submit, includeNew ? {
+        reload: () => loadEntries(false),
+        emptyLabel: "等待可绑定的 agydex 会话…",
+      } : undefined);
     });
+  }
+
+  function bindNew(threadId) {
+    return chooseSessions(slot => !slot.busy && !slot.thread_id && !hiddenByArchive(slot), "选择未绑定的桥接会话",
+      slot => operate(() => change(slot, "bind", threadId)), { includeNew: true });
+  }
+
+  function setSessionArchived(slot, archived) {
+    const stored = loadSettings(settingsFile);
+    if (stored.notice) throw new Error(stored.notice);
+    const keys = new Set(stored.settings.archivedBridgeSessions);
+    const key = archiveKey(slot);
+    if (archived) keys.add(key);
+    else keys.delete(key);
+    persist({ archivedBridgeSessions: [...keys] });
+    restoreSelection(slot);
+    notice = t(archived ? "桥接会话已归档。" : "桥接会话已恢复。");
   }
 
   function copy(value) {
@@ -585,8 +676,8 @@ export async function runTui(service, config, {
         showUnbound = !showUnbound;
         return restoreSelection(row);
       case "bind":
-        return chooseSessions(slot => !slot.busy, "选择要绑定的空闲会话", slot => chooseSource(slot, value),
-          value && view === "sessions" ? row : undefined);
+        if (value) return bindNew(value);
+        return navigate("threads");
       case "chooseThread":
         requireRow(row, "sessions", "threads");
         if (view === "sessions") {
@@ -594,19 +685,29 @@ export async function runTui(service, config, {
           return chooseSource(row);
         }
         if (bindingTarget) return operate(() => change(bindingTarget, "bind", row.thread_id));
-        return chooseSessions(slot => !slot.busy && !slot.thread_id, "选择要绑定的空闲会话",
-          slot => operate(() => change(slot, "bind", row.thread_id)));
+        return bindNew(row.thread_id);
       case "unbind":
-        return chooseSessions(slot => slot.thread_id && !slot.busy, "选择要解绑的会话",
+        return chooseSessions(slot => slot.thread_id && !slot.busy && !hiddenByArchive(slot), "选择要解绑的会话",
           slot => confirm(t("解绑 {0}（{1}）？", slot.session_name, slot.owner_short), () => change(slot, "unbind")),
-          view === "sessions" ? row : undefined);
+          { focused: view === "sessions" ? row : undefined });
       case "mode":
-        return chooseSessions(slot => slot.thread_id && !slot.busy, "选择要切换模式的会话", slot => {
+        return chooseSessions(slot => slot.thread_id && !slot.busy && !hiddenByArchive(slot), "选择要切换模式的会话", slot => {
           if (value) return operate(() => change(slot, "mode", value));
           choose([{ value: "app", label: t("App  桌面队列") }, { value: "cli", label: t("CLI  独立终端轮次") }],
             t("执行模式 · {0}", slot.session_name), mode => operate(() => change(slot, "mode", mode)),
             { index: slot.execution_mode === "cli" ? 1 : 0 });
-        }, view === "sessions" ? row : undefined);
+        }, { focused: view === "sessions" ? row : undefined });
+      case "archiveSession":
+        requireRow(row, "sessions");
+        if (row.antigravity?.status === "active") throw new Error("Antigravity 对话仍打开，无法归档。");
+        if (row.antigravity?.status !== "idle") throw new Error("无法确认 Antigravity 对话已关闭，无法归档。");
+        if (row.busy) throw new Error("桥接会话仍有任务、草稿或占用，无法归档。");
+        return confirm(t("归档 {0}（{1}）？", row.session_name, row.owner_short), async () => {
+          await service.checkSessionArchive(row);
+          setSessionArchived(row, true);
+        }, "归档后可从「已归档」恢复。");
+      case "archivedSessions":
+        return chooseSessions(isArchived, "选择要恢复的桥接会话", slot => setSessionArchived(slot, false));
       case "resume":
         requireRow(row, "tasks");
         return operate(async () => {
@@ -644,6 +745,7 @@ export async function runTui(service, config, {
           choose(paths.map(path => ({ value: path, label: path })), "选择 Codex 会话所在目录", path => {
             directory = path;
             nextCursor = undefined;
+            loadedMoreThreads = false;
             rows = [];
             scroll = freshScroll();
             detailScroll.offset = 0;
@@ -680,8 +782,9 @@ export async function runTui(service, config, {
   function acceptModal(clicked = false) {
     const current = modal;
     if (current.kind === "snippet") return copy(current.snippet);
-    modal = undefined;
     const selected = current.entries[current.scroll.index];
+    if (current.kind === "pick" && !selected) return;
+    modal = undefined;
     if (current.kind === "menu") {
       const text = composer.text.slice(1).trim();
       const parsed = !clicked && /\s/u.test(text) ? parseTuiCommand(text) :
@@ -849,8 +952,13 @@ export async function runTui(service, config, {
       if (selection) setComposer({ text: "/" + selection.value, cursor: selection.value.length + 1 });
       return;
     }
-    if (key === "up") return moveModal(modal.scroll.index - 1);
-    if (key === "down") return moveModal(modal.scroll.index + 1);
+    if (key === "up" || key === "down") {
+      const step = key === "up" ? -1 : 1;
+      const index = modal.scroll.index + step;
+      const count = modal.entries.length;
+      if (modal.kind === "menu" && count > 0) return moveModal((index + count) % count);
+      return moveModal(index);
+    }
     if (key === "pageup" || key === "pagedown") return moveModal(modal.scroll.index + (key === "pageup" ? -frame.page : frame.page));
     if (modal.kind === "menu") setComposer(editLine(composer, event));
     else if (event.text) composer = editLine(composer, event);
@@ -894,7 +1002,7 @@ export async function runTui(service, config, {
       if (focus.area === "history" && unboundCount()) return command("showUnbound");
       if (focus.area === "list") {
         if (settingsActive()) return command("editSetting");
-        if (view === "threads" && bindingTarget) return command("chooseThread");
+        if (view === "threads") return command("chooseThread");
       }
       if (composer.text.startsWith("/")) {
         modal = { kind: "menu", title: t("斜杠命令"), entries: menuEntries(composer.text.slice(1)), scroll: freshScroll() };
@@ -973,9 +1081,10 @@ export async function runTui(service, config, {
     }
     draw();
     await finished;
-    if (active) {
+    const pending = [active, refreshing].filter(Boolean);
+    if (pending.length) {
       await service?.stopReading();
-      await active;
+      await Promise.all(pending);
     }
   } finally {
     terminal.stop();

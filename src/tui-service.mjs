@@ -1,7 +1,10 @@
+import { execFile } from "node:child_process";
 import { lstatSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isDeepStrictEqual } from "node:util";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual, promisify } from "node:util";
 import core from "../core.cjs";
 import { listCodexModels, listCodexThreads } from "./codex-discovery.mjs";
 import { prepareAppDraft } from "./draft-specs.mjs";
@@ -13,7 +16,7 @@ import { ambiguousTaskMatchDetail, dismissTask, ongoing, refreshTask, worktreeOc
 import { inspectWorktree, repository, worktreeOverview } from "./worktree.mjs";
 import { displayCommand } from "./tui-command.mjs";
 
-const { bindingWorktree, getBinding, sameWorkspace, saveBinding, threadIdFrom, transaction, workspacePath } = core;
+const { bindingWorktree, defaultSession, getBinding, sameWorkspace, saveBinding, threadIdFrom, transaction, workspacePath } = core;
 const busyStates = [...ongoing];
 const stateParams = busyStates.map(() => "?").join(", ");
 const taskColumns = `id, owner, session_name, workspace, thread_id, execution_mode, state, created_at, updated_at,
@@ -22,6 +25,7 @@ export const cliFallbackNote = "如果 Codex App 仍占用此会话，下次符�
 export const draftNote = "已重开原草稿，请仅在一个窗口点发送。";
 export const dismissNote = "已停止跟踪。已派出的任务可能仍在 Codex 中运行。";
 const changed = "绑定已变更，请刷新列表后重试。";
+const run = promisify(execFile);
 
 function inside(root, directory) {
   const path = relative(root, directory);
@@ -41,6 +45,68 @@ function parseThread(value) {
 
 function compact(text, limit = 240) {
   return excerpt((text ?? "").replace(/\s+/gu, " ").trim(), limit).replaceAll("\n", " ");
+}
+
+async function listAntigravityConversations(cwd) {
+  const conversations = new Map();
+  try {
+    const executable = process.platform === "win32" ? "agy.exe" : "agy";
+    const { stdout } = await run(executable, ["conversations", "list", "--limit", "0"], {
+      cwd, windowsHide: true, timeout: 3000, maxBuffer: 4 * 1024 * 1024,
+    });
+    for (const line of stdout.split(/\r?\n/u)) {
+      const match = /^\s*([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})\s+\S+\s+\S+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s+(active|idle)(?:\s+(.*))?$/iu.exec(line);
+      if (!match) continue;
+      const [, id, status, title] = match;
+      conversations.set(id.toLowerCase(), { status: status.toLowerCase(), title: title === "(untitled)" ? "" : compact(title, 120) });
+    }
+  } catch {
+    // Unknown conversation status keeps the session visible and blocks archiving.
+  }
+  return conversations;
+}
+
+function conversationWorkspace(workspaceUris, scope) {
+  let uris;
+  try {
+    uris = JSON.parse(workspaceUris);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(uris)) return null;
+  for (const uri of uris) {
+    if (typeof uri !== "string" || !uri.startsWith("file:")) continue;
+    let directory;
+    try { directory = fileURLToPath(uri); }
+    catch { continue; }
+    if (scope.includes({ workspace: directory })) return directory;
+  }
+  return null;
+}
+
+function agydexConversations(indexPath, conversations, scope) {
+  if (!conversations.size) return [];
+
+  let index;
+  try {
+    index = new DatabaseSync(indexPath, { readOnly: true });
+    const rows = index.prepare(`SELECT conversation_id, workspace_uris FROM conversation_summaries
+      WHERE agent_name COLLATE BINARY = 'agydex' AND coalesce(parent_conversation_id, '') = ''
+      ORDER BY last_modified_time DESC`).iterate();
+    const eligible = [];
+    for (const row of rows) {
+      const owner = row.conversation_id?.toLowerCase();
+      if (!conversations.has(owner)) continue;
+      const directory = conversationWorkspace(row.workspace_uris, scope);
+      if (directory) eligible.push({ owner, workspace: directory });
+    }
+    return eligible;
+  } catch {
+    // Only a confirmed agent match may add a first-time binding candidate.
+    return [];
+  } finally {
+    index?.close();
+  }
 }
 
 function reportPath(stateRoot, task) {
@@ -101,7 +167,10 @@ function busyReasons(database, owner, sessionName, threadIds) {
   return reasons;
 }
 
-export function openTuiService(config, { readOnly = false, reader, openDesktop = core.startDesktop } = {}) {
+export function openTuiService(config, {
+  readOnly = false, reader, openDesktop = core.startDesktop, readConversations = listAntigravityConversations,
+  conversationIndex = join(homedir(), ".gemini", "antigravity-cli", "conversation_summaries.db"),
+} = {}) {
   if (!statSync(config.stateDb, { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`找不到桥接数据库 ${config.stateDb}`);
   }
@@ -118,6 +187,7 @@ export function openTuiService(config, { readOnly = false, reader, openDesktop =
   const stateRoot = dirname(config.stateDb);
   let cachedScope;
   let threadNames = new Map();
+  let conversations = new Map();
   let pollDb;
   let dataVersion;
   let lastPoll;
@@ -180,7 +250,7 @@ export function openTuiService(config, { readOnly = false, reader, openDesktop =
     `).all();
   }
 
-  function slots(scope, { db = database, includeDetails = false, local = false } = {}) {
+  function slots(scope, { db = database, includeDetails = false, local = false, discovered = [] } = {}) {
     const result = [];
     const seen = new Set();
     const add = (owner, sessionName, binding, directory) => {
@@ -204,6 +274,9 @@ export function openTuiService(config, { readOnly = false, reader, openDesktop =
         add(task.owner, task.session_name, null, task.workspace);
       }
     }
+    for (const { owner, workspace } of discovered) {
+      if (!seen.has(JSON.stringify([owner, defaultSession]))) add(owner, defaultSession, null, workspace);
+    }
     const owners = [...new Set(result.map(row => row.owner))];
     for (const row of result) {
       let length = 8;
@@ -213,26 +286,56 @@ export function openTuiService(config, { readOnly = false, reader, openDesktop =
     return result;
   }
 
-  function sessionRows(scope, { db = database, includeDetails = false, local = false, findReport } = {}) {
+  function sessionRows(scope, { db = database, includeDetails = false, local = false, findReport, discovered } = {}) {
     const recent = db.prepare(`
       SELECT ${taskColumns}${includeDetails ? ", tool_results_json" : ""}
       FROM tasks WHERE owner = ? AND session_name = ? ORDER BY rowid DESC LIMIT 3
     `);
-    return slots(scope, { db, includeDetails, local }).map(row => ({ ...row,
+    return slots(scope, { db, includeDetails, local, discovered }).map(row => ({ ...row,
       recent_tasks: recent.all(row.owner, row.session_name).map(task => taskSummary(stateRoot, task, findReport)),
     }));
   }
 
   function withSessionNames(rows) {
-    return rows.map(row => ({ ...row, name: threadNames.get(row.thread_id) ||
-      row.recent_tasks.find(task => task.summary)?.summary || basename(row.workspace ?? config.workspace) }));
+    return rows.map(row => {
+      const antigravity = conversations.get(row.owner.toLowerCase());
+      return { ...row, ...(antigravity && { antigravity }), name: threadNames.get(row.thread_id) ||
+        row.recent_tasks.find(task => task.summary)?.summary || basename(row.workspace ?? config.workspace) };
+    });
   }
 
-  async function sessions({ includeDetails = false } = {}) {
-    const rows = sessionRows(await workspaceScope(), { includeDetails });
+  async function sessions({ includeDetails = false, includeAntigravity = false, includeNew = false, refreshScope = true } = {}) {
+    const [scope, latestConversations] = await Promise.all([
+      refreshScope || !cachedScope ? workspaceScope() : cachedScope,
+      includeAntigravity || includeNew ? readConversations(config.workspace) : conversations,
+    ]);
+    const discovered = includeNew ? agydexConversations(conversationIndex, latestConversations, scope) : [];
+    const rows = sessionRows(scope, { includeDetails, discovered });
     const ids = [...new Set(rows.map(row => row.thread_id).filter(Boolean))];
     threadNames = new Map(await Promise.all(ids.map(async id => [id, await readThread(id).then(thread => thread.title, () => "")])));
+    conversations = latestConversations;
     return withSessionNames(rows);
+  }
+
+  async function refreshAntigravity() {
+    const previous = conversations;
+    const latest = await readConversations(config.workspace);
+    if (conversations !== previous || isDeepStrictEqual(previous, latest)) return;
+    conversations = latest;
+    lastPoll = undefined;
+  }
+
+  async function checkSessionArchive(slot) {
+    const latest = await readConversations(config.workspace);
+    const status = latest.get(slot.owner.toLowerCase())?.status;
+    if (status === "active") throw new Error("Antigravity 对话仍打开，无法归档。");
+    if (status !== "idle") throw new Error("无法确认 Antigravity 对话已关闭，无法归档。");
+    const current = getBinding(database, slot.owner, slot.session_name);
+    if (!isDeepStrictEqual(current ? { ...current } : null, slot.binding)) throw new Error(changed);
+    const threadIds = JSON.stringify(current?.thread_id ? [current.thread_id] : []);
+    if (busyReasons(database, slot.owner, slot.session_name, threadIds).length) {
+      throw new Error("桥接会话仍有任务、草稿或占用，无法归档。");
+    }
   }
 
   async function selectSlot(owner, sessionName, { allowNew = false } = {}) {
@@ -384,7 +487,7 @@ export function openTuiService(config, { readOnly = false, reader, openDesktop =
   }
 
   return {
-    sessions, selectSlot, changeBinding, tasks, resume, poll,
+    sessions, selectSlot, changeBinding, checkSessionArchive, tasks, resume, poll, refreshAntigravity,
     async dismiss(id) {
       const task = await scopedTask(id);
       dismissTask(database, task.owner, task.id, { preserveWriter: true });
@@ -405,8 +508,8 @@ export function openTuiService(config, { readOnly = false, reader, openDesktop =
       const scope = await workspaceScope();
       return scope.roots.filter(path => statSync(path, { throwIfNoEntry: false })?.isDirectory());
     },
-    async threads({ directory = config.workspace, limit = 20, cursor, query = "" } = {}) {
-      const scope = await workspaceScope();
+    async threads({ directory = config.workspace, limit = 20, cursor, query = "", refreshScope = true } = {}) {
+      const scope = refreshScope || !cachedScope ? await workspaceScope() : cachedScope;
       if (!scope.includes({ workspace: directory })) throw new Error("只能浏览当前工作区及关联工作树。");
       const page = await listCodexThreads(reader, workspacePath(directory), { cursor, limit });
       const filter = query.toLowerCase();

@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { cleanupText, displayTime, tabs, workbenchDetails } from "./tui-display.mjs";
+import { bridgeActivity, bridgeOpenStatus, cleanupText, displayTime, tabs, workbenchDetails } from "./tui-display.mjs";
 import { themes } from "./tui-settings.mjs";
 import { createCanvas } from "./tui-frame.mjs";
 import { artHeight, drawLogo } from "./tui-art.mjs";
@@ -9,9 +9,10 @@ import { clipLine, textWidth, wrapLine } from "./tui-terminal.mjs";
 import { renderMonitor } from "./tui-monitor-view.mjs";
 
 export const actions = {
-  sessions: [["绑定会话", "chooseThread"], ["切换模式", "mode"], ["解绑", "unbind"]],
+  sessions: [["绑定会话", "chooseThread"], ["切换模式", "mode"], ["解绑", "unbind"],
+    ["归档会话", "archiveSession"], ["已归档", "archivedSessions"]],
   tasks: [["重开草稿", "resume"], ["停止跟踪", "dismiss"]],
-  threads: [["绑定到空闲会话", "chooseThread"], ["复制链接", "copy"], ["切换目录", "directory"]],
+  threads: [["绑定到桥接会话", "chooseThread"], ["复制链接", "copy"], ["切换目录", "directory"]],
   models: [["复制模型 ID", "copy"], ["复制强度", "effort"]],
   worktrees: [["复制路径", "copy"], ["清理参考", "cleanup"]],
 };
@@ -39,10 +40,15 @@ function plain(value) {
 function rowContent(board, row, t, locale) {
   const chip = row.execution_mode === "cli" ? "[CLI]" : "[App]";
   switch (board) {
-    case "sessions":
-      return [row.name, [row.session_name, row.owner_short].filter(Boolean).join(" · "), [
+    case "sessions": {
+      const identity = [row.session_name, row.owner_short].filter(Boolean).join(" · ");
+      const title = row.thread_id ? row.name : identity;
+      const subtitle = row.thread_id ? identity : bridgeActivity(row);
+      return [title, subtitle, [
+        [bridgeOpenStatus(row, t), row.antigravity?.status === "active" ? "accent" : "faint"],
         [chip, "muted"], ["● " + t(row.busy ? "忙" : row.thread_id ? "空闲" : "未绑定"), row.busy ? "amber" : row.thread_id ? "green" : "faint"],
       ]];
+    }
     case "tasks":
       return [row.summary || row.session_name, [row.session_name, displayTime(row.updated_at ?? row.created_at, locale, t)].filter(Boolean).join(" · "),
         [[chip, "muted"], ["● " + t(taskStates[row.state] ?? row.state),
@@ -122,7 +128,7 @@ function header(frame, state, { x, w }) {
   const source = state.scope && t(scopeLabels[state.scope]);
   frame.put(1, x + 11, [directory, source].filter(Boolean).join(" · "), "faint", "base", w - badges - 12);
   if (board === "home" && !state.settings.homeButtons) return;
-  const current = state.binding ? "bind" : board === "theme" ? "settings" : board;
+  const current = board === "threads" ? "bind" : board === "theme" ? "settings" : board;
   const narrow = ["↗", "≡", "⌘", "⚙", "◉"];
   const fullWidth = topActions.reduce((width, [label]) => width + textWidth(t(label)) + 5, -1);
   capsules(frame, topActions.map(([label, target], index) => ({
@@ -159,7 +165,14 @@ function renderList(frame, state, { x, y, w, h }, condensed) {
   const stride = condensed || state.settings.density === "compact" ? 1 : 2;
   const capacity = Math.max(1, Math.floor((h + stride - 1) / stride));
   const offset = range(scroll, state.rows.length, capacity);
-  if (!state.rows.length) frame.put(y, x + 1, t(state.active ? "正在读取…" : "没有匹配记录"), "muted", "panel", w - 2);
+  if (!state.rows.length) {
+    let message = "没有匹配记录";
+    if (state.active) message = "正在读取…";
+    else if (board === "sessions" && !state.query && !state.showUnbound) {
+      message = state.boundCount ? "暂无可显示的桥接绑定" : "暂无已绑定的桥接会话";
+    }
+    frame.put(y, x + 1, t(message), "muted", "panel", w - 2);
+  }
   for (let i = 0; i < capacity; i++) {
     const index = offset + i;
     const row = state.rows[index];
@@ -426,7 +439,7 @@ function overlay(frame, state, { x, w, h }, composer) {
   const surfaceWidth = width - 4;
   frame.box(left, top, width, size, modal.title, true, "popup");
   const offset = range(modal.scroll, modal.entries.length, capacity);
-  if (!modal.entries.length) frame.put(top + 1, left + 3, t("没有匹配命令"), "muted", "popup", surfaceWidth - 1);
+  if (!modal.entries.length) frame.put(top + 1, left + 3, t(modal.emptyLabel ?? "没有匹配命令"), "muted", "popup", surfaceWidth - 1);
   for (let i = 0; i < capacity; i++) {
     const index = offset + i;
     const entry = modal.entries[index];
@@ -445,7 +458,8 @@ function overlay(frame, state, { x, w, h }, composer) {
     capsule(frame, top + size - 2, left + 2, t("复制配置片段"), surfaceWidth, true, ["snippet-copy"], "popup");
   } else {
     const hint = modal.kind === "menu" ? "↑↓ 选择   Tab 补全   Enter 打开   Esc 关闭" :
-      modal.kind === "help" ? "Esc 或 Enter 关闭" : modal.hint ?? "↑↓ 选择   Enter 确定   Esc 返回";
+      modal.kind === "help" ? "Esc 或 Enter 关闭" : modal.hint ??
+        (modal.entries.length ? "↑↓ 选择   Enter 确定   Esc 返回" : "Esc 返回");
     frame.put(top + size - 2, left + 3, t(hint), "faint", "popup", surfaceWidth - 1);
   }
   return capacity;
