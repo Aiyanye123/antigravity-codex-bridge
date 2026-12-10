@@ -8,6 +8,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import core from "../core.cjs";
 import { listCodexModels, listCodexThreads } from "./codex-discovery.mjs";
 import { prepareAppDraft } from "./draft-specs.mjs";
+import { hasStagedAttachments } from "./attachments.mjs";
 import { managedChild, managedDirectory, readTaskFileIdentity, sameTaskFileIdentity,
   taskFileIdentity, taskFileLocation } from "./managed-files.mjs";
 import { excerpt, outcomePrefixLimit, parseOutcome, recentReplies } from "./receipt.mjs";
@@ -490,6 +491,9 @@ export function openTuiService(config, {
     sessions, selectSlot, changeBinding, checkSessionArchive, tasks, resume, poll, refreshAntigravity,
     async dismiss(id) {
       const task = await scopedTask(id);
+      if (task.state === "awaiting_send" && hasStagedAttachments(task)) {
+        await refreshTask(database, reader, task, new Set());
+      }
       dismissTask(database, task.owner, task.id, { preserveWriter: true });
       const { state } = database.prepare("SELECT state FROM tasks WHERE id = ?").get(task.id);
       const message = state === "cancelled" ? "已放弃草稿，请在 Codex App 中关闭预填窗口。" :

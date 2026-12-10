@@ -17,6 +17,7 @@ import { addWorktree, inspectWorktree, planWorktree, worktreeEnvironment, worktr
 import { DirectRun, threadHasActiveWriter } from "./direct-run.mjs";
 import { listCodexModels, listCodexThreads, validateModelOverrides } from "./codex-discovery.mjs";
 import { validateImagePaths } from "./image-input.mjs";
+import { clearTaskAttachments, hasStagedAttachments, prepareAttachmentPrompt, validateWorkspaceAttachments } from "./attachments.mjs";
 import { encodeLiveEvidence, evidenceFields } from "./turn-evidence.mjs";
 import { clearAbandonedLiveProgress, createLiveProgress } from "./live-progress.mjs";
 
@@ -233,9 +234,8 @@ function assertBindSlot(binding, threadId) {
   }
 }
 
-function createTask(id, owner, sessionName, prompt, target, explicitNewChat, pendingTaskId) {
+function createTask(id, owner, sessionName, target, explicitNewChat, pendingTaskId) {
   assertRunning();
-  const markedPrompt = `[AGY Codex task: ${id}]\n\n${prompt}`;
   return transaction(database, () => {
     const binding = getBinding(database, owner, sessionName);
     assertNoDirectWriter(database, owner, sessionName, target.threadId);
@@ -260,24 +260,34 @@ function createTask(id, owner, sessionName, prompt, target, explicitNewChat, pen
         (!explicitNewChat || binding.pending_task_id !== pendingTaskId || pending.state === "dispatching")) return { pending };
     }
     const newChat = !target.threadId;
-    const message = markedPrompt + receiptInstruction;
-    let savedDraft = null;
-    if (newChat && target.mode === "app") {
-      savedDraft = draftUri(target.directory, message).length > draftUriLimit ? encodeDraftSpec(prompt) : message;
-    }
     database.prepare(`
-      INSERT INTO tasks (id, owner, session_name, workspace, thread_id, state, dispatch_deadline, draft_prompt,
-        execution_mode, writer_pid)
-      VALUES (?, ?, ?, ?, ?, 'dispatching', ?, ?, ?, ?)
+      INSERT INTO tasks (id, owner, session_name, workspace, thread_id, state, dispatch_deadline, execution_mode, writer_pid)
+      VALUES (?, ?, ?, ?, ?, 'dispatching', ?, ?, ?)
     `).run(id, owner, sessionName, target.directory, target.threadId, Date.now() + dispatchLeaseMs,
-      savedDraft, target.mode, target.mode === "cli" ? process.pid : null);
+      target.mode, target.mode === "cli" ? process.pid : null);
     if (newChat) {
       saveBinding(database, owner, sessionName, null, id, target.directory, target.worktree, target.mode);
     } else if (target.requestedMode === "app") {
       setBindingMode(owner, sessionName, target.threadId, "app");
     }
-    return { id, message, previousBinding: binding };
+    return { id, workspace: target.directory, previousBinding: binding };
   });
+}
+
+function saveTaskMessage(owner, sessionName, task, target, body) {
+  assertRunning();
+  const message = `[AGY Codex task: ${task.id}]\n\n${body}` + receiptInstruction;
+  transaction(database, () => {
+    if (taskById(owner, task.id)?.state !== "dispatching" ||
+      (!target.threadId && getBinding(database, owner, sessionName)?.pending_task_id !== task.id)) {
+      throw new Error("The parallel session changed before dispatch. Check the original task.");
+    }
+    if (!target.threadId && target.mode === "app") {
+      const draft = draftUri(target.directory, message).length > draftUriLimit ? encodeDraftSpec(body) : message;
+      database.prepare("UPDATE tasks SET draft_prompt = ? WHERE id = ?").run(draft, task.id);
+    }
+  });
+  task.message = message;
 }
 
 function failBeforeDispatch(owner, sessionName, task, detail) {
@@ -295,6 +305,7 @@ function failBeforeDispatch(owner, sessionName, task, detail) {
       database.prepare("DELETE FROM bindings WHERE owner = ? AND session_name = ?").run(owner, sessionName);
     }
   });
+  if (task.stagedAttachments) clearTaskAttachments(database, task);
 }
 
 function storeApprovals(taskId, approvals) {
@@ -407,7 +418,7 @@ async function launchDirect(owner, sessionName, task, target, { sandbox, approva
     directRuns.delete(task.id);
     if (!stopping && target.threadId && threadHasActiveWriter(error)) {
       if (hasDirectOverrides) {
-        failBeforeDispatch(owner, sessionName, task, 'Another process is using this Codex chat. The App queue did not receive this task because it has CLI-only options or images. Wait for the chat to be available, or confirm those options and images can be omitted before using execution_mode: "app".');
+        failBeforeDispatch(owner, sessionName, task, 'Another process is using this Codex chat. The App queue did not receive this task. Wait for the chat to be available, or confirm switching to execution_mode: "app" with the chat settings, without CLI overrides, and with images sent as workspace paths.');
         taskChanges.emit(task.id);
         return "failed";
       }
@@ -524,13 +535,14 @@ server.registerTool("submit", {
     model: z.string().trim().min(1).optional().describe("CLI model ID. Checked against the workspace or existing chat's provider."),
     effort: z.string().trim().min(1).optional().describe("CLI reasoning effort. The target model must support it."),
     persist_thread_settings: z.boolean().default(false).describe("Set to true only with the user's explicit consent. Allows changes to the default model or reasoning effort for later turns in an existing chat."),
-    image_paths: z.array(z.string().min(1)).max(4).optional().describe("Absolute local image paths for CLI mode. PNG, JPEG, or WebP, up to 10 MiB each."),
+    image_paths: z.array(z.string().min(1)).max(10).optional().describe("Up to 10 absolute local PNG, JPEG, or WebP paths, up to 10 MiB each. CLI sends native images. App references workspace paths and stages copies of external images."),
+    file_paths: z.array(z.string().min(1)).max(10).optional().describe("Up to 10 absolute local regular file paths without symlinks, up to 20 MiB each. Both modes reference workspace files and stage copies of external files. Use image_paths for images."),
     follow_up_task_id: z.string().uuid().optional().describe("Original task ID for verifying the target chat before a follow-up."),
   },
 }, async ({
   prompt, new_chat: newChat, session_name: sessionName = defaultSession, bind_session: bindSession, worktree: isolated,
   follow_up_task_id: followUpTaskId, execution_mode: requestedMode, sandbox, approval_policy: approvalPolicy,
-  model, effort, persist_thread_settings: persistThreadSettings, image_paths: imagePaths = [],
+  model, effort, persist_thread_settings: persistThreadSettings, image_paths: imagePaths = [], file_paths: filePaths = [],
 }, context) => {
   assertRunning();
   const owner = conversationOwner(context);
@@ -544,14 +556,17 @@ server.registerTool("submit", {
   if (followUpTaskId) threadId = validateFollowUp(database, owner, followUpTaskId, newChat, sessionName);
   if (threadId && isolated) throw new Error("Worktrees require a new chat. Choose an unbound parallel session or explicitly start a new chat.");
   const mode = requestedMode ?? (threadId && binding?.thread_id ? binding.execution_mode : defaultMode);
-  const hasDirectOverrides = Boolean(sandbox || approvalPolicy || model || effort || imagePaths.length);
-  if (mode === "app" && (hasDirectOverrides || persistThreadSettings)) {
-    throw new Error('App mode does not accept CLI-only options or image attachments. Use execution_mode: "cli".');
+  const hasCliOptions = Boolean(sandbox || approvalPolicy || model || effort);
+  const hasDirectOverrides = hasCliOptions || imagePaths.length > 0;
+  if (mode === "app" && (hasCliOptions || persistThreadSettings)) {
+    throw new Error('App mode does not accept CLI-only options. Use execution_mode: "cli".');
   }
   if (threadId && (model || effort) && !persistThreadSettings) {
     throw new Error("Task not dispatched. Specifying a model or reasoning effort would change defaults for later turns in this chat. Start a separate chat or set persist_thread_settings: true after the user explicitly consents.");
   }
-  if (imagePaths.length) await validateImagePaths(imagePaths);
+  const nativeImages = mode === "cli" ? imagePaths : [];
+  if (nativeImages.length) await validateImagePaths(nativeImages);
+  const attachments = validateWorkspaceAttachments(mode === "app" ? imagePaths : [], filePaths, nativeImages);
   const id = randomUUID();
   const worktree = isolated ? await planWorktree(workspace, id, sessionName) : null;
   const boundThread = bindThreadId ? await readThread(bindThreadId) : null;
@@ -560,7 +575,7 @@ server.registerTool("submit", {
     (threadId ? await readDispatchWorkspace(threadId, binding.workspace, mode) : worktree?.path ?? workspace);
   const target = { directory: actualWorkspace, threadId, worktree, mode, requestedMode, savedMode: binding?.execution_mode,
     bindSession: Boolean(bindThreadId), boundWorktree };
-  const task = createTask(id, owner, sessionName, prompt, target, newChat, binding?.pending_task_id);
+  const task = createTask(id, owner, sessionName, target, newChat, binding?.pending_task_id);
   if (task.pending) {
     return reportStatus(task.pending, null, {
       new_task_dispatched: false,
@@ -591,8 +606,21 @@ server.registerTool("submit", {
       failBeforeDispatch(owner, sessionName, task, "The bridge is shutting down. The task was not dispatched.");
       return reportStatus(taskById(owner, task.id), null, { new_task_dispatched: false, ...(worktree && { worktree }), ...environment });
     }
+    try {
+      const { block, staged } = await prepareAttachmentPrompt(database, actualWorkspace, task.id, attachments);
+      task.stagedAttachments = staged;
+      saveTaskMessage(owner, sessionName, task, target, prompt + block);
+    } catch (error) {
+      failBeforeDispatch(owner, sessionName, task, error.message);
+      taskChanges.emit(task.id);
+      return reportStatus(taskById(owner, task.id), null, {
+        new_task_dispatched: false, ...(worktree && { worktree, worktree_note: worktreeNotice(worktree) }), ...environment,
+      });
+    }
     if (mode === "cli") {
-      const launch = launchDirect(owner, sessionName, task, target, { sandbox, approvalPolicy, model, effort, imagePaths, hasDirectOverrides });
+      const launch = launchDirect(owner, sessionName, task, target, {
+        sandbox, approvalPolicy, model, effort, imagePaths: nativeImages, hasDirectOverrides,
+      });
       directLaunches.add(launch);
       let result;
       try { result = await launch; }
@@ -608,7 +636,7 @@ server.registerTool("submit", {
       await startDesktop(uri);
     }
   } catch (error) {
-    const queueDidNotStart = bindThreadId && error.syscall === `spawn ${codex}`;
+    const queueDidNotStart = threadId && error.syscall === `spawn ${codex}`;
     if (queueDidNotStart || (!threadId && error.code !== "APP_OPEN_UNCONFIRMED")) {
       const failure = queueDidNotStart ? `Could not start the Codex App queue (${error.code}). The chat binding was kept.` : error.message;
       failBeforeDispatch(owner, sessionName, task, failure);
@@ -741,6 +769,10 @@ server.registerTool("dismiss", {
 }, async ({ task_id: id }, context) => {
   assertRunning();
   const owner = conversationOwner(context);
+  const task = taskById(owner, id);
+  if (task?.state === "awaiting_send" && hasStagedAttachments(task)) {
+    await waitForResult(owner, id, 0, 0, context.signal);
+  }
   dismissTask(database, owner, id);
   return reportStatus(taskById(owner, id));
 });

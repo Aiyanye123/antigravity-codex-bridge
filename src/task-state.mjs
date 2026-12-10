@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { finalMessage, outcomePrefixLimit, parseOutcome, redactAttachmentPaths } from "./receipt.mjs";
 import { clearExpiredReportFiles } from "./report-files.mjs";
 import { clearExpiredDraftSpecs } from "./draft-specs.mjs";
+import { clearExpiredAttachments, clearTaskAttachments } from "./attachments.mjs";
 import { TurnEvidence, encodeRecoveredEvidence } from "./turn-evidence.mjs";
 
 const { defaultSession, getBinding, markAccepted, recordResult, taskMarker, transaction } = core;
@@ -54,11 +55,12 @@ export function clearExpiredReports(database, stateRoot) {
     clearExpiredReportFiles(database, stateRoot, ongoing);
     clearExpiredDraftSpecs(database, stateRoot);
   }
+  clearExpiredAttachments(database);
 }
 
 export function dismissTask(database, owner, id, { preserveWriter = false } = {}) {
-  return transaction(database, () => {
-    const task = database.prepare("SELECT id, state, detail, session_name, writer_pid FROM tasks WHERE owner = ? AND id = ?").get(owner, id);
+  const discardedDraft = transaction(database, () => {
+    const task = database.prepare("SELECT id, state, detail, session_name, workspace, thread_id, writer_pid FROM tasks WHERE owner = ? AND id = ?").get(owner, id);
     if (!task) throw new Error("This Antigravity conversation has no such bridge task.");
     if (preserveWriter && task.writer_pid !== null) {
       throw new Error("Codex CLI 仍占用此任务，请回到原桥接会话处理。");
@@ -67,14 +69,17 @@ export function dismissTask(database, owner, id, { preserveWriter = false } = {}
       throw new Error("The CLI task is still running. Use interrupt or wait for it to finish.");
     }
     if (!ongoing.has(task.state)) return;
-    const draft = task.state === "awaiting_send";
+    const draft = task.state === "awaiting_send" && !task.thread_id &&
+      task.detail !== ambiguousTaskMatchDetail && !task.detail?.includes("无法唯一匹配");
     const detail = draft ? "The local draft was dismissed. Close the prefilled message in the App."
       : "Local tracking stopped. The task may still run in Codex App.";
     database.prepare("UPDATE tasks SET state = ?, detail = ?, draft_prompt = NULL WHERE id = ?")
       .run(draft ? "cancelled" : "dismissed", detail, id);
     database.prepare("UPDATE bindings SET pending_task_id = NULL WHERE owner = ? AND session_name = ? AND pending_task_id = ?")
       .run(owner, task.session_name, id);
+    return draft ? task : null;
   });
+  if (discardedDraft) clearTaskAttachments(database, discardedDraft);
 }
 
 export function listTasks(database, owner, limit, sessionName = defaultSession) {

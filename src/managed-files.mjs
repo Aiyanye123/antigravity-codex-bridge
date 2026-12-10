@@ -65,12 +65,12 @@ export function sameFile(first, second) {
   return ordinaryFile(first) && ordinaryFile(second) && first.dev === second.dev && first.ino === second.ino;
 }
 
-export function readManagedFile(path, expected, limit) {
-  if (!ordinaryFile(expected)) return null;
+export function readManagedFile(path, expected, limit, matches = sameFile) {
+  if (!expected || !matches(expected, expected)) return null;
   const noFollow = process.platform === "win32" ? 0 : (constants.O_NOFOLLOW ?? 0);
-  const fd = openSync(path, constants.O_RDONLY | noFollow);
+  const fd = openSync(path, constants.O_RDONLY | noFollow | (constants.O_NONBLOCK ?? 0));
   try {
-    if (!sameFile(expected, fstatSync(fd)) || !sameFile(expected, lstatSync(path, { throwIfNoEntry: false }))) return null;
+    if (!matches(expected, fstatSync(fd)) || !matches(expected, lstatSync(path, { throwIfNoEntry: false }))) return null;
     const data = Buffer.alloc(Math.min(expected.size, limit));
     let read = 0;
     while (read < data.length) {

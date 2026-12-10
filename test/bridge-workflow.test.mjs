@@ -1397,6 +1397,204 @@ test("MCP submit binds and dispatches once without replacing other bindings or d
   }
 });
 
+test("dispatches and cleans workspace attachments across App, CLI and linked worktrees", async () => {
+  const workspace = path.join(scratch, "attachment-repo");
+  const stateRoot = path.join(scratch, "attachment-state");
+  mkdirSync(workspace);
+  mkdirSync(stateRoot);
+  const statePath = path.join(stateRoot, "bridge.sqlite");
+  const eventsPath = path.join(stateRoot, "dispatch.jsonl");
+  const internalImage = path.join(workspace, "inside.png");
+  const internalFile = path.join(workspace, "inside.txt");
+  const externalImage = path.join(scratch, "outside.png");
+  const externalFile = path.join(scratch, "outside.txt");
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+x0YQAAAAASUVORK5CYII=", "base64");
+  writeFileSync(internalImage, png);
+  writeFileSync(externalImage, png);
+  writeFileSync(internalFile, "inside");
+  writeFileSync(externalFile, "outside");
+  const git = (cwd, ...args) => execFileSync("git", [
+    "-c", `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`, ...args,
+  ], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git(workspace, "init", "--template=", "-b", "main");
+  git(workspace, "add", "--", "inside.png", "inside.txt");
+  git(workspace, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
+    "commit", "-m", "attachment fixture");
+  const exclude = path.resolve(workspace, git(workspace, "rev-parse", "--git-path", "info/exclude"));
+  mkdirSync(path.dirname(exclude), { recursive: true });
+  writeFileSync(exclude, "# keep this rule\r\n/keep.txt");
+  const targets = Object.fromEntries(["app", "native", "busy-image", "busy-file"].map(name => [name, randomUUID()]));
+  const db = core.openDatabase(statePath);
+  for (const [session, thread] of Object.entries(targets)) {
+    core.saveBinding(db, "owner", session, thread, null, workspace, null, session === "app" ? "app" : "cli");
+  }
+
+  function fakeCodex() {
+    const { eventsPath, targets } = JSON.parse(process.argv[1]);
+    const send = message => console.log(JSON.stringify(message));
+    require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialized") return;
+      if (method === "initialize") return send({ id, result: {} });
+      if (method === "thread/resume") {
+        if ([targets["busy-file"], targets["busy-image"]].includes(params.threadId)) {
+          return send({ id, error: { code: -32600, message: "thread already has an active writer" } });
+        }
+        return send({ id, result: { thread: { id: params.threadId } } });
+      }
+      if (method !== "turn/start") throw new Error("Unexpected CLI method " + method);
+      require("node:fs").appendFileSync(eventsPath, JSON.stringify({ kind: "turn", input: params.input }) + "\n");
+      const turn = { id: "fixture-turn", status: "completed", items: [] };
+      send({ method: "turn/started", params: { threadId: params.threadId, turn } });
+      send({ id, result: { turn } });
+      send({ method: "turn/completed", params: { threadId: params.threadId, turn } });
+    });
+  }
+  function fakeBridge() {
+    const args = process.argv[1];
+    const { workspace, statePath, eventsPath } = JSON.parse(args);
+    const core = require("./core.cjs");
+    const childProcess = require("node:child_process");
+    const spawn = childProcess.spawn;
+    const script = process.argv[2];
+    childProcess.spawn = (exe, command, options) => exe === "attachment-mock"
+      ? spawn(process.execPath, ["-e", script, args], options) : spawn(exe, command, options);
+    const record = event => require("node:fs").appendFileSync(eventsPath, JSON.stringify(event) + "\n");
+    core.startDesktop = async uri => {
+      const url = new URL(uri);
+      const prompt = url.searchParams.get("prompt");
+      if (prompt.includes("opener fails")) throw new Error("fixture opener fails");
+      record({ kind: "draft", uri, prompt });
+    };
+    core.queueTask = async (_codex, _cwd, threadId, prompt) => record({ kind: "queue", threadId, prompt });
+    core.CodexReader = class {
+      close() {}
+      async read(method, params) {
+        if (method === "thread/read") return { thread: { id: params.threadId, cwd: workspace } };
+        if (method === "thread/list") return { data: [] };
+        throw new Error("Unexpected history method " + method);
+      }
+    };
+    process.argv = ["node", "mcp", workspace, statePath, "attachment-mock"];
+    require("./mcp.cjs");
+  }
+  const connect = async () => {
+    const client = new Client({ name: "attachment-test", version: "1" });
+    const fixture = JSON.stringify({ workspace, statePath, targets, eventsPath });
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, cwd: root,
+      args: ["-e", `(${fakeBridge})()`, fixture, `(${fakeCodex})()`],
+    }));
+    return client;
+  };
+  let client = await connect();
+  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  const call = async (name, args) => {
+    const result = await invoke(name, args);
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return result.structuredContent ?? JSON.parse(result.content[0].text);
+  };
+  const lastEvent = () => JSON.parse(readFileSync(eventsPath, "utf8").trimEnd().split("\n").at(-1));
+  const section = ".agydex-attachments";
+  const staged = task => path.join(task.workspace, section, task.task_id);
+  const refs = text => text.split("\n").filter(line => line.startsWith('- "')).map(line => JSON.parse(line.slice(2)));
+  const external = { image_paths: [externalImage], file_paths: [externalFile] };
+  const checkCopies = (task, image, file) => {
+    assert.equal(path.dirname(image), staged(task));
+    assert.equal(path.dirname(file), staged(task));
+    assert.deepEqual(readFileSync(image), png);
+    assert.equal(readFileSync(file, "utf8"), "outside");
+  };
+  try {
+    const imagePaths = Array(10).fill(internalImage);
+    const filePaths = [...Array(9).fill(internalFile), internalImage];
+    for (const [param, paths] of [["image_paths", imagePaths], ["file_paths", filePaths]]) {
+      const oversized = await invoke("submit", { prompt: "too many attachments", [param]: [...paths, paths[0]] });
+      assert.equal(oversized.isError, true);
+      assert.match(oversized.content[0].text, new RegExp(param));
+    }
+    const inline = await call("submit", { prompt: "inline", image_paths: imagePaths, file_paths: filePaths });
+    assert.equal(inline.state, "awaiting_send");
+    const draftMessage = lastEvent().prompt;
+    assert.deepEqual(refs(draftMessage), [internalImage, internalFile]);
+    assert.match(draftMessage, /view_image[\s\S]+Read these local files/);
+    assert.ok(draftMessage.endsWith(receiptInstruction));
+    const pending = await call("submit", { prompt: "wait for original draft", ...external });
+    assert.equal(pending.task_id, inline.task_id);
+    assert.equal(existsSync(path.join(workspace, section)), false);
+    assert.equal(readFileSync(exclude, "utf8"), "# keep this rule\r\n/keep.txt");
+    await call("dismiss", { task_id: inline.task_id });
+    const invalid = await invoke("submit", { prompt: "invalid file", file_paths: [workspace], worktree: true });
+    assert.equal(invalid.isError, true);
+    assert.match(invalid.content[0].text, /regular file/);
+
+    const failure = await call("submit", { prompt: "opener fails", ...external });
+    assert.equal(failure.state, "dispatch_failed");
+    assert.equal(existsSync(path.join(workspace, section)), false);
+
+    const isolated = await call("submit", { prompt: "规".repeat(2500), session_name: "isolated", worktree: true, ...external });
+    assert.equal(isolated.state, "awaiting_send");
+    assert.notEqual(isolated.workspace, workspace);
+    const initialUri = lastEvent().uri;
+    const spec = readReportFile(isolated.draft_spec_file).body;
+    assert.match(spec, /view_image[\s\S]+Read these local files/);
+    checkCopies(isolated, ...refs(spec));
+    assert.equal(git(isolated.workspace, "status", "--porcelain"), "");
+    assert.equal(git(isolated.workspace, "status", "--porcelain", "--ignored=matching"), `!! ${section}/`);
+    const reopened = await call("resume_draft", { task_id: isolated.task_id, session_name: "isolated" });
+    assert.equal(reopened.draft_spec_file, isolated.draft_spec_file);
+    assert.equal(lastEvent().uri, initialUri);
+    assert.equal((await call("dismiss", { task_id: isolated.task_id })).state, "cancelled");
+    assert.equal(existsSync(path.join(isolated.workspace, section)), false);
+    assert.equal(git(isolated.workspace, "status", "--porcelain", "--ignored=matching"), "");
+
+    const app = await call("submit", { prompt: "queue", session_name: "app",
+      image_paths: [internalImage, externalImage], file_paths: [internalFile, externalFile] });
+    assert.equal(app.state, "queued");
+    assert.equal(lastEvent().threadId, targets.app);
+    const [originalImage, stagedImage, originalFile, stagedFile] = refs(lastEvent().prompt);
+    assert.deepEqual([originalImage, originalFile], [internalImage, internalFile]);
+    checkCopies(app, stagedImage, stagedFile);
+    assert.equal(readFileSync(exclude, "utf8"), `# keep this rule\r\n/keep.txt\r\n/${section}/\r\n`);
+    assert.equal(git(workspace, "status", "--porcelain"), "");
+
+    const native = await call("submit", { prompt: "native", session_name: "native", ...external });
+    assert.equal((await call("watch", { task_id: native.task_id })).state, "no_report");
+    const [text, localImage] = lastEvent().input;
+    assert.deepEqual(localImage, { type: "localImage", path: externalImage });
+    assert.doesNotMatch(text.text, /view_image/);
+    const [nativeFile] = refs(text.text);
+    assert.equal(path.dirname(nativeFile), staged(native));
+    assert.equal(readFileSync(nativeFile, "utf8"), "outside");
+
+    const protectedImage = await call("submit", { prompt: "keep native", session_name: "busy-image", ...external });
+    assert.equal(protectedImage.state, "dispatch_failed");
+    assert.equal(protectedImage.app_fallback, false);
+    assert.match(protectedImage.detail, /confirm switching.*images sent as workspace paths/);
+    assert.equal(existsSync(staged(protectedImage)), false);
+    assert.equal(lastEvent().kind, "turn");
+    const fallback = await call("submit", { prompt: "ordinary file fallback", session_name: "busy-file", file_paths: [externalFile] });
+    assert.equal(fallback.state, "queued");
+    assert.equal(fallback.app_fallback, true);
+    assert.equal(lastEvent().threadId, targets["busy-file"]);
+    assert.equal(path.dirname(refs(lastEvent().prompt)[0]), staged(fallback));
+
+    const age = id => db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(new Date(Date.now() - 31 * 86400000).toISOString(), id);
+    db.prepare("UPDATE tasks SET state = 'reported' WHERE id = ?").run(app.task_id);
+    age(app.task_id);
+    age(fallback.task_id);
+    await client.close();
+    client = await connect();
+    assert.equal(existsSync(staged(app)), false);
+    assert.equal(existsSync(staged(native)), true);
+    assert.equal(existsSync(staged(fallback)), true);
+    assert.equal(readFileSync(externalFile, "utf8"), "outside");
+  } finally {
+    await client.close();
+    db.close();
+  }
+});
+
 test("packaged MCP submits CLI overrides and native images with admission safeguards", async () => {
   const statePath = path.join(scratch, "direct-admission.sqlite");
   const workspace = path.join(scratch, "admission-workspace");

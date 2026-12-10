@@ -17,6 +17,37 @@ async function git(cwd, args, timeout = 15000) {
   return stdout;
 }
 
+export async function localAttachmentExclude(directory, name) {
+  let output;
+  try {
+    output = await git(directory, ["rev-parse", "--path-format=absolute", "--show-prefix", "--git-path", "info/exclude"]);
+  } catch (error) {
+    if (/not a git repository/i.test(error.stderr ?? "")) return null;
+    if (error.code === "ENOENT" && error.path === "git") {
+      for (let parent = directory; ; parent = dirname(parent)) {
+        if (lstatSync(join(parent, ".git"), { throwIfNoEntry: false })) throw error;
+        if (dirname(parent) === parent) return null;
+      }
+    }
+    throw error;
+  }
+  const [prefix, file, ...rest] = output.split(/\r?\n/);
+  if (!isAbsolute(file ?? "") || rest.length !== 1 || rest[0] !== "") {
+    throw new Error("Could not resolve the local Git exclude path.");
+  }
+  const escaped = prefix.replace(/[\\*?[\]]/g, "\\$&");
+  return { file, pattern: `/${escaped}${name}/` };
+}
+
+export async function verifyAttachmentExclude(directory, name) {
+  try {
+    await git(directory, ["check-ignore", "--no-index", "--quiet", "--", `${name}/`]);
+  } catch (error) {
+    if (error.code === 1) throw new Error("Git does not ignore the attachment directory after updating its local exclude.");
+    throw error;
+  }
+}
+
 export async function repository(directory) {
   let root;
   try {
