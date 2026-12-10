@@ -152,7 +152,7 @@ export class DirectRun {
     if (!started?.turn?.id || (this.turnId && this.turnId !== started.turn.id)) throw new Error("Codex returned an invalid turn for execution.");
     this.turnId = started.turn.id;
     this.progressUpdatedAt ??= new Date().toISOString();
-    return this.turnId;
+    return { turnId: this.turnId, turnModel };
   }
 
   rejectedBeforeAcceptance(error) {

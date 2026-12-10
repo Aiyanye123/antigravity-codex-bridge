@@ -45,6 +45,14 @@ export function bridgeActivity(row) {
   return row.recent_tasks?.find(task => task.state === "reported" && task.summary)?.summary || row.antigravity?.title;
 }
 
+export function cliModelText(row, t = chinese) {
+  return [
+    row.execution_mode === "app" ? t("仅 CLI 生效") : "CLI",
+    row.cli_model ?? t("跟随 Codex 默认"),
+    row.cli_effort ?? t("默认强度"),
+  ].join(" · ");
+}
+
 export function rowTitle(board, row, t = chinese, locale = "zh-CN") {
   switch (board) {
     case "sessions": return [row.name, row.session_name, mode(row.execution_mode),
@@ -61,6 +69,7 @@ export function rowDetails(board, row, t = chinese, locale = "zh-CN") {
   switch (board) {
     case "sessions": return [
       [row.thread_id ? "codex://threads/" + row.thread_id : t("待绑定"), row.workspace].filter(Boolean).join("  "),
+      ...(row.thread_id ? [cliModelText(row, t)] : []),
       [bridgeOpenStatus(row, t), row.antigravity?.title].filter(Boolean).join("  ·  "),
       ...(row.busy ? [row.busy_reasons.map(reason => t(reason)).join(t("。"))] : []),
       ...row.recent_tasks.map(task => [t(state(task.state)), task.summary].filter(Boolean).join("  ·  ")),
@@ -114,6 +123,7 @@ export function workbenchDetails(board, row, t, locale, plain) {
         wrapped(row.workspace || t("未知")),
         [[`[${mode(row.execution_mode)}]`, t(row.busy ? "忙" : row.thread_id ? "空闲" : "未绑定"), row.branch]
           .filter(Boolean).join(" · "), row.busy ? "amber" : "green"],
+        ...(row.thread_id ? [wrapped(cliModelText(row, t))] : []),
         ...(row.busy_reasons?.map(reason => [t(reason), "amber", true]) ?? []),
         [t("最近任务"), "accent"],
         ...latest.map(task => [`${timedState(task)} · ${plain(task.summary) || t("无摘要")}`, "text"]),

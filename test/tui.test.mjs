@@ -94,6 +94,71 @@ function addTask(database, { id = randomUUID(), owner, session = "default", thre
   return id;
 }
 
+test("CLI model settings migrate old bindings and require an idle session", async t => {
+  const stateDb = join(scratch, "cli-model.sqlite");
+  const owner = randomUUID();
+  const thread = randomUUID();
+  const legacy = core.openDatabase(stateDb);
+  core.saveBinding(legacy, owner, "default", thread, null, workspace, null);
+  const task = addTask(legacy, { owner, thread });
+  legacy.exec("ALTER TABLE bindings DROP COLUMN cli_model; ALTER TABLE bindings DROP COLUMN cli_effort;");
+  legacy.close();
+
+  const db = core.openDatabase(stateDb);
+  t.after(() => db.close());
+  const binding = () => core.getBinding(db, owner);
+  assert.deepEqual([binding().thread_id, binding().workspace, binding().execution_mode, binding().cli_model, binding().cli_effort],
+    [thread, workspace, "app", null, null]);
+  assert.equal(db.prepare("SELECT thread_id FROM tasks WHERE id = ?").get(task).thread_id, thread);
+  const reader = {
+    close() {},
+    async read(method, params) {
+      if (method === "thread/read") return { thread: { id: thread, cwd: workspace } };
+      if (method === "config/read") {
+        assert.equal(params.cwd, workspace);
+        return { config: { model_provider: "local" } };
+      }
+      assert.equal(method, "model/list");
+      assert.equal(params.modelProvider, "local");
+      return { data: [{ id: "model-id", model: "model-slug", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }] };
+    },
+  };
+  const cli = async (...args) => {
+    let output = "";
+    await runCli(["--state-db", stateDb, "--codex", "mock-codex", "--json", ...args], {
+      cwd: workspace, home,
+      stdout: { write(data) { output += data; } },
+      openService: (config, options) => openTuiService(config, { ...options, reader }),
+    });
+    return JSON.parse(output);
+  };
+  await assert.rejects(cli("model", "model-id", "--effort", "invalid"), /does not support reasoning effort/);
+  const saved = await cli("model", "model-id", "--effort", "high");
+  assert.deepEqual([saved.cli_model, saved.cli_effort, saved.note], ["model-slug", "high", "仅 CLI 生效。"]);
+  const reopened = core.openDatabase(stateDb);
+  assert.equal(core.getBinding(reopened, owner).cli_model, "model-slug");
+  reopened.close();
+  const [row] = (await cli("sessions")).sessions;
+  assert.deepEqual([row.cli_model, row.cli_effort], ["model-slug", "high"]);
+  await cli("mode", "cli");
+  assert.deepEqual([binding().execution_mode, binding().cli_model, binding().cli_effort], ["cli", "model-slug", "high"]);
+
+  db.prepare("UPDATE tasks SET state = 'running' WHERE id = ?").run(task);
+  await assert.rejects(cli("model", "--clear"), /请等会话空闲.*有桥接任务尚未结束/u);
+  db.prepare("UPDATE tasks SET state = 'reported', writer_pid = ? WHERE id = ?").run(process.pid, task);
+  await assert.rejects(cli("model", "--clear"), /请等会话空闲.*Codex CLI 仍占用会话/u);
+  db.prepare("UPDATE tasks SET writer_pid = NULL WHERE id = ?").run(task);
+  core.saveBinding(db, owner, "default", thread, task, workspace, null, "cli");
+  await assert.rejects(cli("model", "--clear"), /请等会话空闲.*等待发送或确认/u);
+  assert.deepEqual([binding().cli_model, binding().cli_effort], ["model-slug", "high"]);
+
+  core.saveBinding(db, owner, "default", thread, null, workspace, null, "cli");
+  const defaultEffort = await cli("model", "model-id");
+  assert.deepEqual([defaultEffort.cli_model, defaultEffort.cli_effort], ["model-slug", null]);
+  const cleared = await cli("model", "--clear");
+  assert.deepEqual([cleared.cli_model, cleared.cli_effort], [null, null]);
+});
+
 test("CLI JSON routes management commands through SQLite, Codex RPC and Git", async t => {
   const stateDb = join(scratch, "commands.sqlite");
   const db = core.openDatabase(stateDb);

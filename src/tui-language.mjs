@@ -68,6 +68,19 @@ const english = {
   "重开草稿": "Reopen draft", "停止跟踪": "Stop tracking", "绑定到桥接会话": "Bind to a bridge session",
   "绑定此会话": "Bind this chat", "复制链接": "Copy link", "切换目录": "Change directory",
   "复制模型 ID": "Copy model ID", "复制强度": "Copy effort",
+  "切换模型": "Switch model", "应用到会话": "Apply to session",
+  "仅 CLI 生效": "CLI only", "仅 CLI 生效。": "Applies in CLI mode only.",
+  "跟随 Codex 默认": "Use Codex defaults", "默认强度": "Default effort",
+  "CLI 模型 · {0}": "CLI model · {0}", "推理强度 · {0}": "Reasoning effort · {0}", "下一页模型": "Next model page",
+  "选择空闲会话": "Choose an idle session",
+  "没有空闲的已绑定会话，请等会话空闲后再试。": "No idle bound sessions. Wait for a session to become idle and try again.",
+  "请等会话空闲后再切换模型。": "Wait until the session is idle to switch models.",
+  "请选择模型后再指定推理强度。": "Choose a model before specifying reasoning effort.",
+  "无法验证模型设置。": "Could not verify model settings.",
+  "CLI 模型设置已保存。": "CLI model settings saved.",
+  "已恢复为跟随 Codex 默认。": "Restored Codex defaults.",
+  "使用已保存的 CLI 模型设置派单时，会话被占用则需等待空闲。":
+    "When a turn uses saved CLI model settings, wait until the chat is idle if it is in use.",
   "复制路径": "Copy path", "清理参考": "Cleanup details",
   "忙": "Busy", "空闲": "Idle", "未绑定": "Unbound", "默认": "Default", "可清理": "Ready",
   "未命名会话": "Untitled chat", "分离 HEAD": "Detached HEAD", "时间未知": "Unknown time",
@@ -212,11 +225,11 @@ export function translate(language, source, ...values) {
 export function serviceMessage(t, message) {
   const direct = t(message);
   if (direct !== message) return direct;
-  for (const prefix of ["会话暂时无法变更。", "无法打开 Codex App。"]) {
+  for (const prefix of ["会话暂时无法变更。", "请等会话空闲后再切换模型。", "无法打开 Codex App。", "无法验证模型设置。"]) {
     if (!message.startsWith(prefix + " ")) continue;
     const detail = message.slice(prefix.length + 1);
     if (t(prefix) === prefix) return message;
-    if (prefix === "无法打开 Codex App。") return t(prefix) + " " + detail;
+    if (prefix === "无法打开 Codex App。" || prefix === "无法验证模型设置。") return t(prefix) + " " + detail;
     return t(prefix) + " " + detail.split("。").filter(Boolean).map(text => t(text) + ".").join(" ");
   }
   const updated = "原任务状态已变更，请刷新任务列表。";
