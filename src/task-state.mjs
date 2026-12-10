@@ -69,8 +69,7 @@ export function dismissTask(database, owner, id, { preserveWriter = false } = {}
       throw new Error("The CLI task is still running. Use interrupt or wait for it to finish.");
     }
     if (!ongoing.has(task.state)) return;
-    const draft = task.state === "awaiting_send" && !task.thread_id &&
-      task.detail !== ambiguousTaskMatchDetail && !task.detail?.includes("无法唯一匹配");
+    const draft = task.state === "awaiting_send" && !task.thread_id && !hasAmbiguousTaskMatch(task);
     const detail = draft ? "The local draft was dismissed. Close the prefilled message in the App."
       : "Local tracking stopped. The task may still run in Codex App.";
     database.prepare("UPDATE tasks SET state = ?, detail = ?, draft_prompt = NULL WHERE id = ?")
@@ -150,7 +149,11 @@ export async function bindingStatus(database, owner, readThread, sessionName = d
 export async function readWithRetry(reader, method, params, taskId, signal) {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
-    try { return await reader.read(method, params); }
+    try {
+      const result = await reader.read(method, params);
+      signal.throwIfAborted();
+      return result;
+    }
     catch (error) {
       signal.throwIfAborted();
       if (attempt === 2 || [-32600, -32601, -32602].includes(error.code)) {
@@ -283,6 +286,10 @@ async function probeKnownTurn(reader, read, task) {
 }
 
 export const ambiguousTaskMatchDetail = "Multiple Codex chats contain the same task marker. Verify the correct chat before binding.";
+
+export function hasAmbiguousTaskMatch(task) {
+  return task.detail === ambiguousTaskMatchDetail || task.detail?.includes("无法唯一匹配");
+}
 
 async function observeResult(database, reader, read, task) {
   if (!task.thread_id) {

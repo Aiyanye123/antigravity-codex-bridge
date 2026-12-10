@@ -7,7 +7,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import core from "../core.cjs";
 import {
-  ambiguousTaskMatchDetail, assertNoDirectWriter, bindingStatus, clearExpiredReports, dismissTask, dispatchLeaseMs, latestTasksBySession, listTasks, ongoing,
+  ambiguousTaskMatchDetail, assertNoDirectWriter, bindingStatus, clearExpiredReports, dismissTask, dispatchLeaseMs, hasAmbiguousTaskMatch, latestTasksBySession, listTasks, ongoing,
   refreshTask, releaseAbandonedWriter, taskIdsForTurn, validateFollowUp, waitingForUser, worktreeOccupancy,
 } from "./task-state.mjs";
 import { excerpt, parseOutcome, receiptInstruction, recentReplies, reportFields } from "./receipt.mjs";
@@ -51,6 +51,11 @@ const completedWatchLimit = 1024;
 const inlineReportByteLimit = 12_288;
 const inlineReportJsonByteLimit = 14_336;
 const codexTerminalStates = new Set(["reported", "no_report", "failed", "interrupted"]);
+const defaultDraftWatchMs = 30_000;
+const draftWatchOverrideMs = Number(process.env.AGY_BRIDGE_DRAFT_WATCH_MS);
+const draftWatchMs = Number.isInteger(draftWatchOverrideMs) && draftWatchOverrideMs > 0
+  ? Math.min(draftWatchOverrideMs, defaultDraftWatchMs) : defaultDraftWatchMs;
+const draftNotSentDetail = "The draft has not been detected as sent. If it is still open in Codex App, click Send in that window.";
 const sessionNameParam = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/).optional()
   .describe("Parallel session name. Defaults to default.");
 const evidenceModeParam = z.enum(["compact", "full", "none"]).optional()
@@ -448,8 +453,21 @@ async function waitForTaskChange(task, ms, signal) {
   }
 }
 
-async function waitForResult(owner, taskId, waitSeconds, interval, signal) {
-  const deadline = Date.now() + waitSeconds * 1000;
+async function refreshDraftWithinWindow(task, remaining, signal) {
+  const check = new AbortController();
+  const checkSignal = AbortSignal.any([signal, check.signal]);
+  try {
+    await Promise.race([
+      refreshTask(database, reader, task, activeDispatches, checkSignal),
+      delay(remaining, undefined, { signal: checkSignal }),
+    ]);
+  } finally { check.abort(); }
+}
+
+async function waitForResult(owner, taskId, waitSeconds, interval, signal, draftWindowMs = 0) {
+  const startedAt = Date.now();
+  const deadline = startedAt + waitSeconds * 1000;
+  const draftDeadline = Math.min(deadline, startedAt + draftWindowMs);
   do {
     signal.throwIfAborted();
     let task = taskById(owner, taskId);
@@ -464,14 +482,21 @@ async function waitForResult(owner, taskId, waitSeconds, interval, signal) {
     }
     if (!ongoing.has(task.state)) return task;
     try {
-      await refreshTask(database, reader, task, activeDispatches, signal);
+      if (draftWindowMs && task.state === "awaiting_send") {
+        const remaining = draftDeadline - Date.now();
+        if (remaining <= 0) return task;
+        await refreshDraftWithinWindow(task, remaining, signal);
+      } else {
+        await refreshTask(database, reader, task, activeDispatches, signal);
+      }
     } catch (error) {
       const latest = taskById(owner, taskId);
       if (latest && !ongoing.has(latest.state)) return latest;
       throw error;
     }
     task = taskById(owner, taskId);
-    const remaining = deadline - Date.now();
+    const taskDeadline = draftWindowMs && task.state === "awaiting_send" ? draftDeadline : deadline;
+    const remaining = taskDeadline - Date.now();
     if (!ongoing.has(task.state) || remaining <= 0) return task;
     if (task.execution_mode === "cli" && task.state === "dispatch_unknown") return task;
     await delay(Math.min(interval, remaining), undefined, { signal });
@@ -790,7 +815,7 @@ server.registerTool("resume_draft", {
     throw new Error("Only an unsent draft in the current binding can be resumed.");
   }
   // A previously saved ambiguity may still have a localized detail.
-  if (task.detail === ambiguousTaskMatchDetail || task.detail?.includes("\u65e0\u6cd5\u552f\u4e00\u5339\u914d")) {
+  if (hasAmbiguousTaskMatch(task)) {
     throw new Error(ambiguousTaskMatchDetail);
   }
   if (!task.draft_prompt) throw new Error("This older draft has no saved text. Send the original draft in Codex App, or dismiss it and dispatch a new task.");
@@ -870,7 +895,7 @@ server.registerTool("approve", {
 });
 
 server.registerTool("watch", {
-  description: "Wait in the background for approval, user input, or a final task state. Call again if execution continues after a response. Final states default to a summary. report_mode=full returns the full reply or a report file.",
+  description: "Wait in the background for approval, user input, or a final task state. An App draft still awaiting Send after 30 seconds returns watch_state=awaiting_send. After handling approval or input, call again if execution continues. Final states default to a summary. report_mode=full returns the full reply or a report file.",
   inputSchema: {
     task_id: z.string().uuid(), report_mode: z.enum(["summary", "full"]).optional(), evidence_mode: evidenceModeParam,
   },
@@ -885,9 +910,13 @@ server.registerTool("watch", {
   if (watching.has(taskId)) return reportStatus(task, "already_watching");
   watching.add(taskId);
   try {
-    const result = await waitForResult(owner, taskId, 3600, 5000, context.signal);
+    const result = await waitForResult(owner, taskId, 3600, 5000, context.signal, draftWatchMs);
     if (waitingForUser.has(result.state)) return reportStatus(result, "action_required");
     if (result.execution_mode === "cli" && result.state === "dispatch_unknown") return reportStatus(result, "unconfirmed");
+    if (result.state === "awaiting_send") {
+      const detail = hasAmbiguousTaskMatch(result) ? result.detail : draftNotSentDetail;
+      return reportStatus(result, "awaiting_send", { detail }, { reportMode: "summary", evidenceMode });
+    }
     if (ongoing.has(result.state)) return reportStatus(result, "timed_out", {}, { reportMode: "summary", evidenceMode });
     return completedWatch(result, context.signal, report);
   } finally {

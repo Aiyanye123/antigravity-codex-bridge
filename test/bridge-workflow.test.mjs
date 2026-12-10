@@ -868,6 +868,91 @@ test("MCP submit, resume, list, dismiss and watch use the original draft without
   } finally { await client.close(); }
 });
 
+test("App draft watches time out before Send and continue through execution after Send", { timeout: 20_000 }, async () => {
+  const stateRoot = path.join(scratch, "draft-watch");
+  mkdirSync(stateRoot);
+  const statePath = path.join(stateRoot, "bridge.sqlite");
+  const sentPath = path.join(stateRoot, "sent");
+  const draftThread = randomUUID();
+  const queuedThread = randomUUID();
+  const db = core.openDatabase(statePath);
+  try { core.saveBinding(db, "owner", "queued", queuedThread, null, stateRoot, null, "app"); }
+  finally { db.close(); }
+
+  function fixture() {
+    const { existsSync } = require("node:fs");
+    const { setTimeout: delay } = require("node:timers/promises");
+    const core = require("./core.cjs");
+    const { stateRoot, statePath, sentPath, draftThread, queuedThread } = JSON.parse(process.argv[1]);
+    const prompts = new Map();
+    const polled = new Set();
+    core.startDesktop = async uri => prompts.set(draftThread, new URL(uri).searchParams.get("prompt"));
+    core.queueTask = async (_codex, _cwd, threadId, message) => prompts.set(threadId, message);
+    core.CodexReader = class {
+      async close() {}
+      async read(method, params) {
+        if (method === "thread/read") return { thread: { id: params.threadId, cwd: stateRoot } };
+        if (method === "thread/list") {
+          if (!existsSync(sentPath)) {
+            await delay(3000);
+            return { data: [] };
+          }
+          return { data: [{ id: draftThread, preview: prompts.get(draftThread) }] };
+        }
+        if (method !== "thread/turns/list") throw new Error("Unexpected history request " + method);
+        const { threadId, itemsView } = params;
+        const firstPoll = !polled.has(threadId);
+        if (itemsView === "full") polled.add(threadId);
+        if (firstPoll && threadId === queuedThread) return { data: [] };
+        const items = [{ type: "userMessage", content: [{ type: "text", text: prompts.get(threadId) }] }];
+        if (!firstPoll) items.push({ type: "agentMessage", phase: "final_answer", text: "Finished " + threadId });
+        return { data: [{
+          id: threadId + "-turn", status: firstPoll ? "inProgress" : "completed", items,
+          ...(!firstPoll && { completedAt: 123 }),
+        }] };
+      }
+    };
+    process.env.AGY_BRIDGE_DRAFT_WATCH_MS = "200";
+    process.argv = ["node", "mcp", stateRoot, statePath, "unused"];
+    require("./mcp.cjs");
+  }
+
+  const client = new Client({ name: "draft-watch-test", version: "1" });
+  const args = JSON.stringify({ stateRoot, statePath, sentPath, draftThread, queuedThread });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", `(${fixture})()`, args], cwd: root }));
+  const call = async (name, args) => {
+    const result = await client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return result.structuredContent ?? JSON.parse(result.content[0].text);
+  };
+  try {
+    const draft = await call("submit", { prompt: "Send this draft" });
+    assert.equal(draft.state, "awaiting_send");
+    const draftArgs = { task_id: draft.task_id };
+    const started = performance.now();
+    const unsent = await call("watch", draftArgs);
+    assert.equal(unsent.state, "awaiting_send");
+    assert.equal(unsent.watch_state, "awaiting_send");
+    assert.equal(unsent.thread_id, null);
+    assert.match(unsent.detail, /click Send/);
+    assert.ok(performance.now() - started < 2000, "The draft watch should finish before the slow history request.");
+
+    const queued = await call("submit", { prompt: "Watch a queued task", session_name: "queued" });
+    assert.equal(queued.state, "queued");
+    writeFileSync(sentPath, "");
+    const [sent, finishedQueue] = await Promise.all([
+      call("watch", draftArgs),
+      call("watch", { task_id: queued.task_id }),
+    ]);
+    for (const [result, threadId] of [[sent, draftThread], [finishedQueue, queuedThread]]) {
+      assert.equal(result.state, "reported");
+      assert.equal(result.thread_id, threadId);
+      assert.equal(result.report, "Finished " + threadId);
+      assert.equal(result.watch_state, undefined);
+    }
+  } finally { await client.close(); }
+});
+
 test("App draft specs preserve full text, resume the same path and recover history by marker", async t => {
   const stateRoot = path.join(scratch, "draft spec state");
   const statePath = path.join(stateRoot, "bridge.sqlite");
