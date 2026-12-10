@@ -188,6 +188,7 @@ App 和 CLI 模式任务的 `watch` 终态回执与 `status(report_mode: "summar
 | `model <模型 ID> [--effort <强度>]`、`model --clear` | 设置或清除已绑定空闲会话的 CLI 模型配置。支持 `--owner` 和 `--session`。 |
 | `tasks`、`resume <任务 ID>`、`dismiss <任务 ID> --yes`、`replies <会话 ID>` | 查看记录中的任务状态和报告路径、重开原草稿、停止跟踪或预览近期回复。重开后只在一个窗口发送。停止跟踪后，已派出的任务可能仍在 Codex 中运行。 |
 | `threads`、`models`、`worktrees` | 查看 Codex 会话、模型目录、工作树占用及清理阻塞项。`threads --directory <目录> --query <关键词>` 可筛选关联工作树中的当前页。`threads` 和 `models` 都支持用 `--cursor` 翻页。 |
+| `worktrees --prune [--yes]` | 预览当前仓库的 Git 失效工作树登记，加 `--yes` 执行清理。 |
 
 表中的子命令都支持 `--json`。交互界面默认打开首页，顶部提供「绑定会话」「查看会话」「Worktree」「设置」「实时监控」。输入 `/` 打开命令菜单，`Tab` 补全命令或在输入栏、顶部按钮、列表、动作栏之间切换焦点。在业务列表输入文字即可筛选已加载的记录，`Esc` 清空筛选或返回首页。也可以用鼠标点击操作按钮。输入 `/quit` 或按 `Ctrl+C` 退出。在 Windows 的独立 Git Bash 窗口中，如果原生 Node 没有识别到终端，可用 `winpty node ...` 进入交互模式。
 
@@ -205,7 +206,9 @@ App 和 CLI 模式任务的 `watch` 终态回执与 `status(report_mode: "summar
 
 打开 `/theme`，可以结合代码、差异和徽标预览八套配色。按 `Enter` 保存，按 `Esc` 恢复。新配置默认使用雾蓝深空和像素桥。`/settings` 按分类组织外观、壁纸、徽标和语言等选项。支持本地 PNG、JPG、BMP 壁纸，纵向每个终端字符采样两次，亮度可设为 10% 至 40%。Windows 使用 System.Drawing，macOS 或 Linux 可用 ffmpeg、ImageMagick 或带 Pillow 的 Python 3。「高清终端背景配置」可切换到透明主题，并生成能复制到 Windows Terminal 的原图配置片段。偏好保存在 `~/.config/agy-bridge/tui-settings.json`，也可通过 `AGY_BRIDGE_TUI_CONFIG` 指定文件。
 
-派单、实时进度和审批、追加指令、中断与等待回执由原桥接处理。会话或相关 Codex 会话被占用时，管理工具会拒绝改绑、解绑或切换模式。工作树检查只读。
+派单、实时进度和审批、追加指令、中断与等待回执由原桥接处理。会话或相关 Codex 会话被占用时，管理工具会拒绝改绑、解绑或切换模式。
+
+在 **Worktree** 页选择「清理失效记录」，会先列出相关分支及已缺失的路径，再由你确认。操作使用 `git worktree prune` 清理当前仓库的失效登记，保留现有目录和本地分支。失效登记有进行中的桥接任务，或 Git 预检包含确认范围外的记录时，操作会停止。
 
 在「徽标样式 → 自定义徽标」中可以选择 UTF-8 `.txt`、PNG、JPG、JPEG 或 BMP。推荐透明底 PNG，首页和设置预览都会保留透明区域。
 

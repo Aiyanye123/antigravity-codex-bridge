@@ -1,8 +1,9 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import core from "../core.cjs";
+import { managedDirectory, readManagedFile } from "./managed-files.mjs";
 
 const run = promisify(execFile);
 const { sameWorkspace, workspacePath } = core;
@@ -10,10 +11,12 @@ const bridgeBranch = /^agy\/(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[a-z0
 const fileLimit = 20;
 const environmentCandidates = [".env", ".env.local", "local.properties", "node_modules", ".venv"];
 
-async function git(cwd, args, timeout = 15000) {
-  const { stdout } = await run("git", args, {
-    cwd, windowsHide: true, timeout, env: { ...process.env, LC_ALL: "C" },
-  });
+function gitOptions(cwd, timeout = 15000) {
+  return { cwd, windowsHide: true, timeout, env: { ...process.env, LC_ALL: "C" } };
+}
+
+async function git(cwd, args, timeout) {
+  const { stdout } = await run("git", args, gitOptions(cwd, timeout));
   return stdout;
 }
 
@@ -272,6 +275,78 @@ function worktreeUsage(directory, occupancy, bindings, includeOccupants) {
       ...(includeOccupants && { occupants }),
       ...(unlocated && { unlocated_binding_count: unlocated }) };
   };
+}
+
+const unsafePrune = "Git 的清理预检包含无法确认的记录，请检查 Worktree 登记。";
+const pruneArgs = ["worktree", "prune"];
+const pruneDryRunArgs = [...pruneArgs, "--dry-run", "--verbose"];
+const missingPruneReason = "gitdir file points to non-existent location";
+
+function pruneLines(output) {
+  return output ? output.replace(/\r?\n$/u, "").split(/\r?\n/u) : [];
+}
+
+export async function planMissingWorktreePrune(directory) {
+  const repo = await repository(directory);
+  const eligible = repo?.trees.slice(1).filter(tree => tree.prunable && !tree.locked && !tree.bare &&
+    isAbsolute(tree.path) && !lstatSync(tree.path, { throwIfNoEntry: false })) ?? [];
+  if (!eligible.length) return { repo_root: repo?.repoRoot ?? null, records: [] };
+
+  const [gitDirectory, preview] = await Promise.all([
+    git(repo.repoRoot, ["rev-parse", "--path-format=absolute", "--git-path", "worktrees"]),
+    run("git", pruneDryRunArgs, gitOptions(repo.repoRoot)),
+  ]);
+  const adminRoot = gitDirectory.replace(/\r?\n$/u, "");
+  const lines = pruneLines(preview.stderr);
+  if (!isAbsolute(adminRoot) || preview.stdout.trim() || lines.length !== eligible.length) throw new Error(unsafePrune);
+
+  const seen = new Set();
+  // Prune can also remove duplicate or malformed registrations. Match each dry-run entry to a missing checkout.
+  const records = lines.map(line => {
+    const match = /^Removing worktrees\/([^/\\\p{Cc}]+): (.+)$/u.exec(line);
+    const id = match?.[2] === missingPruneReason && match[1];
+    const admin = id && managedDirectory(adminRoot, [id]);
+    if (!admin) throw new Error(unsafePrune);
+    const backlink = join(admin, "gitdir");
+    const info = lstatSync(backlink, { throwIfNoEntry: false });
+    const data = info && info.size <= 32768 && readManagedFile(backlink, info, 32768);
+    const target = data && data.toString("utf8").replace(/[\r\n]+$/u, "");
+    if (!target || /[\r\n\0]/u.test(target)) throw new Error(unsafePrune);
+    const gitfile = resolve(admin, target);
+    const matches = eligible.filter(tree => relative(tree.path, dirname(gitfile)) === "");
+    const [tree] = matches;
+    if (basename(gitfile) !== ".git" || matches.length !== 1 || seen.has(tree.path)) throw new Error(unsafePrune);
+    seen.add(tree.path);
+    return { id, path: tree.path, branch: tree.branch };
+  });
+  records.sort((a, b) => a.id.localeCompare(b.id));
+  return { repo_root: repo.repoRoot, records };
+}
+
+export function assertMissingWorktreePruneIdle(directory, records, occupancy) {
+  const addUsage = worktreeUsage(directory, occupancy, [], false);
+  if (records.some(record => addUsage({ ...record, cleanup_blockers: [] }).active_task_count > 0)) {
+    throw new Error("失效工作树仍有进行中的桥接任务，请等任务结束后再清理。");
+  }
+}
+
+// Call only with the freshly rechecked dry-run plan.
+export function pruneMissingWorktreeRecords({ repo_root: repoRoot, records }) {
+  if (!records.length) return;
+  const check = spawnSync("git", pruneDryRunArgs, { ...gitOptions(repoRoot), encoding: "utf8" });
+  if (check.error) throw check.error;
+  const expected = new Set(records.map(({ id }) => `Removing worktrees/${id}: ${missingPruneReason}`));
+  const report = pruneLines(check.stderr);
+  if (check.status !== 0 || check.stdout.trim() || report.length !== expected.size ||
+    !report.every(line => expected.delete(line))) throw new Error(unsafePrune);
+  if (records.some(record => lstatSync(record.path, { throwIfNoEntry: false }))) {
+    throw new Error("可清理的失效记录已变更，请重新检查后确认。");
+  }
+  const result = spawnSync("git", pruneArgs, { ...gitOptions(repoRoot), encoding: "utf8" });
+  if (result.error) throw result.error;
+  if (result.status !== 0 || result.stderr.trim()) {
+    throw new Error(result.stderr.trim() || "Git worktree prune failed.");
+  }
 }
 
 export async function worktreeOverview(directory, bindings, readOccupancy, { includeAll = false, includeOccupants = false } = {}) {

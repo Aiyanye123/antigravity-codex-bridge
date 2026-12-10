@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -93,6 +93,58 @@ function addTask(database, { id = randomUUID(), owner, session = "default", thre
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, owner, session, cwd, thread, state, writer, draft, report, evidence);
   return id;
 }
+
+test("worktree prune clears only confirmed missing registrations and preserves branches", async t => {
+  const stateDb = join(scratch, "prune.sqlite");
+  const db = core.openDatabase(stateDb);
+  t.after(() => db.close());
+  const missing = join(scratch, "stale checkout");
+  const moved = join(scratch, "stale checkout contents");
+  git(workspace, "worktree", "add", "-b", "stale-branch", missing);
+  assert.equal(dirname(core.workspacePath(missing)), scratch);
+  assert.equal(dirname(moved), scratch);
+  renameSync(missing, moved);
+  const entries = () => git(workspace, "worktree", "list", "--porcelain");
+  const cli = async (...args) => {
+    let output = "";
+    await runCli(["--state-db", stateDb, "--codex", "mock-codex", "--json", "worktrees", "--prune", ...args], {
+      cwd: workspace, home,
+      stdout: { write(data) { output += data; } },
+      openService: (config, options) => openTuiService(config, { ...options, reader: { close() {} } }),
+    });
+    return JSON.parse(output);
+  };
+
+  const task = addTask(db, { owner: randomUUID(), cwd: missing, state: "running" });
+  await assert.rejects(cli("--yes"), /请等任务结束后再清理/u);
+  assert.match(entries(), /branch refs\/heads\/stale-branch/u);
+  db.prepare("UPDATE tasks SET state = 'reported' WHERE id = ?").run(task);
+
+  const preview = await cli();
+  assert.deepEqual(preview.prune_records.map(row => row.branch), ["stale-branch"]);
+  assert.equal(preview.prune_records[0].path.replaceAll("\\", "/"), missing.replaceAll("\\", "/"));
+  assert.match(entries(), /branch refs\/heads\/stale-branch/u);
+
+  // Git also suggests pruning an existing checkout if its .git backlink is missing.
+  const liveBacklink = join(linked, ".git");
+  const savedBacklink = join(scratch, "secondary-gitfile");
+  renameSync(liveBacklink, savedBacklink);
+  try {
+    await assert.rejects(cli("--yes"), /清理预检包含无法确认的记录/u);
+    assert.match(entries(), /branch refs\/heads\/stale-branch/u);
+    assert.match(entries(), /branch refs\/heads\/secondary/u);
+  } finally { renameSync(savedBacklink, liveBacklink); }
+
+  const before = git(workspace, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads");
+  const removed = await cli("--yes");
+  assert.deepEqual(removed.prune_records, preview.prune_records);
+  assert.doesNotMatch(entries(), /branch refs\/heads\/stale-branch/u);
+  assert.match(entries(), /branch refs\/heads\/secondary/u);
+  assert.ok(existsSync(liveBacklink));
+  assert.ok(existsSync(moved));
+  assert.equal(git(workspace, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"), before);
+  assert.match((await cli("--yes")).message, /没有可清理/u);
+});
 
 test("CLI model settings migrate old bindings and require an idle session", async t => {
   const stateDb = join(scratch, "cli-model.sqlite");
@@ -1360,7 +1412,7 @@ test("ordinary input never dispatches shortcuts and Tab reaches the persistent t
   assert.match(io.frame(), /中文会话/u);
   assert.equal(writes, 0);
   await click(io, "Worktree");
-  assert.match(io.frame(), /只读检查/u);
+  assert.match(io.frame(), /工作树检查与失效记录/u);
   await click(io, "设置");
   assert.match(io.frame(), /徽标预览/u);
   await io.send("/q\r");

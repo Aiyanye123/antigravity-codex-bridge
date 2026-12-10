@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { bridgeActivity, bridgeOpenStatus, cleanupText, rowDetails, rowTitle, tabs } from "./tui-display.mjs";
-import { cleanLine, copyText, editLine, frameWriter, startTerminal } from "./tui-terminal.mjs";
+import { cleanLine, copyText, editLine, frameWriter, startTerminal, wrapLine } from "./tui-terminal.mjs";
 import { clampSplit, defaultSettings, loadLogo, loadSettings, logoNames, parseRefreshInterval,
   saveSettings, settingsPath, themes, validateBackground } from "./tui-settings.mjs";
 import { actions, settingGroups, topActions, renderTui } from "./tui-view.mjs";
@@ -252,7 +252,7 @@ export async function runTui(service, config, {
       board: board(), rows: visibleRows(), scroll: settingsScroll(), category: currentCategory(),
       categoryCounts: [Object.keys(themes).length + (themePreview ? 0 : 1), 4, Object.keys(logoNames).length + 1, 6, 2],
       context: view === "threads" ? directory :
-        view === "models" && provider ? t("提供方 {0}", provider) : view === "worktrees" ? t("只读检查") : "",
+        view === "models" && provider ? t("提供方 {0}", provider) : view === "worktrees" ? t("工作树检查与失效记录") : "",
       workspace: config.workspace, scope: config.scope, defaultMode: config.defaultMode, settings: appearance, logo, boundCount,
       logoFor(width, rows) {
         if (!reuseAssets) renderedLogo = logos.read(logo, appearance.theme, width, rows);
@@ -411,8 +411,10 @@ export async function runTui(service, config, {
     prompt = { label: t(label), text: initial, cursor: initial.length, submit, change, cancel };
   }
 
-  function confirm(label, job, hint) {
-    choose([{ value: false, label: t("取消") }, { value: true, label: t("确认") }], label, value => {
+  function confirm(label, job, hint, preview = []) {
+    const width = Math.max(1, Math.min(66, (output.columns ?? 80) - 5) - 5);
+    const info = preview.flatMap(line => wrapLine(line, width)).map(label => ({ label, readOnly: true }));
+    choose([...info, { value: false, label: t("取消") }, { value: true, label: t("确认") }], label, value => {
       if (value) operate(job);
       else notice = t("已取消。");
     }, { hint });
@@ -773,6 +775,26 @@ export async function runTui(service, config, {
         modal = { kind: "help", title: t("清理参考"), scroll: freshScroll(),
           entries: [row.path, ...cleanupText(row, t).split(t("、")), t("此处只读。请在 Git 中自行确认后清理。")].map(label => ({ label })) };
         return;
+      case "pruneWorktrees": {
+        const origin = scroll;
+        return operate(async () => {
+          const plan = await service.worktreePrunePlan();
+          if (exited || scroll !== origin || modal || prompt) return;
+          if (!plan.records.length) {
+            notice = t("没有可清理的失效工作树记录。");
+            return;
+          }
+          const preview = [
+            t("仅清除 Git 失效登记。现有目录和分支会保留。"),
+            ...plan.records.flatMap(record => [record.branch || t("分离 HEAD"), record.path]),
+          ];
+          confirm("确认清理失效记录", async () => {
+            const removed = await service.pruneWorktrees(plan);
+            if (view === "worktrees") await load();
+            notice = t("已清理 {0} 条失效工作树记录。", removed.length);
+          }, undefined, preview);
+        });
+      }
       case "next":
         if (!nextCursor) throw new Error("已经是最后一页。");
         return operate(() => load({ append: true }));
@@ -822,7 +844,7 @@ export async function runTui(service, config, {
     const current = modal;
     if (current.kind === "snippet") return copy(current.snippet);
     const selected = current.entries[current.scroll.index];
-    if (current.kind === "pick" && !selected) return;
+    if (current.kind === "pick" && (!selected || selected.readOnly)) return;
     modal = undefined;
     if (current.kind === "menu") {
       const text = composer.text.slice(1).trim();

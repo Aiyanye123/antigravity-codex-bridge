@@ -188,6 +188,7 @@ The tool looks for `codex_bridge` in the workspace's `.agents/mcp_config.json` f
 | `model <id> [--effort <level>]`, `model --clear` | Set or clear CLI model settings for an idle bound session. Supports `--owner` and `--session`. |
 | `tasks`, `resume <task-id>`, `dismiss <task-id> --yes`, `replies <thread-id>` | Read saved task states and report paths, reopen the original App draft, stop tracking, or preview recent replies. Send a reopened draft in a single window. Codex may continue a dispatched task after tracking stops. |
 | `threads`, `models`, `worktrees` | Browse Codex chats, inspect the model catalog, and check worktree occupancy and cleanup blockers. Use `threads --directory <path> --query <keyword>` to filter the current page for a linked worktree. `threads` and `models` accept `--cursor`. |
+| `worktrees --prune [--yes]` | Preview stale Git worktree registrations in the current repository. Add `--yes` to prune. |
 
 Add `--json` to the commands in the table for machine-readable output. The TUI starts on Home by default, with shortcuts for Bind, Sessions, Worktree, Settings, and Monitor at the top. Type `/` to open the command menu. `Tab` completes commands or moves between the input, shortcuts, list, and action buttons. In a business view, typing filters the loaded rows, and `Esc` clears the filter or returns Home. Click shortcuts and actions in terminals with mouse support. Type `/quit` or press `Ctrl+C` to exit. In standalone Git Bash on Windows, use `winpty node ...` if native Node does not detect a terminal.
 
@@ -205,7 +206,9 @@ Run `agydex monitor` or choose **Monitor** / `/monitor` inside the TUI to see li
 
 Open `/theme` to preview the eight palettes alongside sample code, a diff, and the current logo. Press `Enter` to save or `Esc` to revert. New profiles start with Mist Blue and the pixel bridge. In `/settings`, choose a category, switch between English and Simplified Chinese, or add a local PNG, JPG, or BMP wallpaper. The terminal renders wallpaper at two vertical samples per cell, with brightness from 10% to 40%. Windows uses System.Drawing. On macOS or Linux, use ffmpeg, ImageMagick, or Python 3 with Pillow. **Terminal background** selects the transparent theme and generates a Windows Terminal profile snippet for the original image. Preferences live in `~/.config/agy-bridge/tui-settings.json` or the file set by `AGY_BRIDGE_TUI_CONFIG`.
 
-The local manager leaves dispatch, live progress and approvals, steering, interruption, and watching to the original bridge. Binding changes are refused while the session or either Codex thread is busy. Worktree inspection is read-only.
+The local manager leaves dispatch, live progress and approvals, steering, interruption, and watching to the original bridge. Binding changes are refused while the session or either Codex thread is busy.
+
+On **Worktree**, choose **Prune stale records** to review the branches and missing paths before confirming. The action uses `git worktree prune` on the current repository and keeps existing directories and local branches. A registration with an active bridge task blocks pruning, as does a Git preview that includes entries outside the confirmed set.
 
 In **Logo style → Custom logo**, use a UTF-8 `.txt` file or a local PNG, JPG, JPEG, or BMP. A transparent PNG preserves the cutout in the Home screen and the settings preview.
 

@@ -14,7 +14,7 @@ export const actions = {
   tasks: [["重开草稿", "resume"], ["停止跟踪", "dismiss"]],
   threads: [["绑定到桥接会话", "chooseThread"], ["复制链接", "copy"], ["切换目录", "directory"]],
   models: [["复制模型 ID", "copy"], ["复制强度", "effort"], ["应用到会话", "applyModel"]],
-  worktrees: [["复制路径", "copy"], ["清理参考", "cleanup"]],
+  worktrees: [["复制路径", "copy"], ["清理参考", "cleanup"], ["清理失效记录", "pruneWorktrees"]],
 };
 
 export const topActions = [

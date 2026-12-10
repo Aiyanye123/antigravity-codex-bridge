@@ -29,7 +29,8 @@ const usage = `用法
   replies <Codex 链接或 UUID>          列出近期简短回复
   threads [--directory <目录>]        浏览 Codex 会话
   models                              查看 Codex 模型目录
-  worktrees                           只读检查 Git 工作树
+  worktrees                           检查 Git 工作树
+  worktrees --prune [--yes]           预览失效工作树登记，加 --yes 清理
   monitor [--demo]                    打开终端实时监控或演示回放
 
 选项
@@ -50,7 +51,7 @@ const optionTypes = {
   workspace: { type: "string" }, scope: { type: "string" }, "state-db": { type: "string" }, codex: { type: "string" },
   "default-mode": { type: "string" }, owner: { type: "string" }, session: { type: "string" }, limit: { type: "string" },
   cursor: { type: "string" }, directory: { type: "string" }, query: { type: "string" },
-  effort: { type: "string" }, clear: { type: "boolean" },
+  effort: { type: "string" }, clear: { type: "boolean" }, prune: { type: "boolean" },
   demo: { type: "boolean" },
   json: { type: "boolean" }, yes: { type: "boolean" }, help: { type: "boolean", short: "h" },
 };
@@ -58,7 +59,7 @@ const commandOptions = {
   sessions: [], bind: ["owner", "session"], unbind: ["owner", "session", "yes"], mode: ["owner", "session"],
   model: ["owner", "session", "effort", "clear"],
   tasks: ["limit"], resume: [], dismiss: ["yes"], replies: ["limit"], threads: ["directory", "cursor", "limit", "query"],
-  models: ["cursor", "limit"], worktrees: [],
+  models: ["cursor", "limit"], worktrees: ["prune", "yes"],
   monitor: ["demo"],
 };
 const globalOptions = ["workspace", "scope", "state-db", "codex", "default-mode", "json", "help"];
@@ -141,6 +142,9 @@ function listOptions(values, fallback, max) {
 }
 
 function formatResult(command, result) {
+  if (result.prune_records) {
+    return [result.message, ...result.prune_records.map(record => `${record.branch ?? "分离 HEAD"}  ·  ${record.path}`)].join("\n");
+  }
   if (result.message) return [result.message, result.note, result.draft_spec_file].filter(Boolean).join("\n");
   if (command === "replies") {
     return result.replies.map(reply => [reply.user, reply.reply].filter(Boolean).join("\n")).join("\n\n") || "没有近期回复。";
@@ -193,6 +197,7 @@ export async function runCli(args, {
   }
   if (!command && values.json) throw new Error("--json 需要指定子命令。");
   if (values.clear && values.effort !== undefined) throw new Error("--clear 不能与 --effort 一起使用。");
+  if (command === "worktrees" && values.yes && !values.prune) throw new Error("worktrees 的 --yes 需要与 --prune 一起使用。");
   if (["dismiss", "unbind"].includes(command) && !values.yes) {
     throw new Error(command === "dismiss" ?
       "已派出的任务可能仍在 Codex 中运行。确认停止跟踪时请加 --yes。" : "确认解绑时请加 --yes。");
@@ -202,7 +207,8 @@ export async function runCli(args, {
   if (values.owner !== undefined && !values.owner.trim()) throw new Error("--owner 不能为空。");
   if (command === "monitor") return runMonitor(values, { cwd, home, stdout, openService });
   const config = await discoverConfig(values, { cwd, home });
-  const readOnly = ["sessions", "tasks", "threads", "models", "worktrees", "replies"].includes(command);
+  const readOnly = ["sessions", "tasks", "threads", "models", "worktrees", "replies"].includes(command) &&
+    !(command === "worktrees" && values.prune && values.yes);
   const service = openService(config, { readOnly });
   try {
     if (!command) {
@@ -216,7 +222,19 @@ export async function runCli(args, {
       case "threads": result = await service.threads({ ...listOptions(values, 20, 30), query: values.query,
         directory: values.directory ? resolve(cwd, values.directory) : undefined }); break;
       case "models": result = await service.models(listOptions(values, 30, 100)); break;
-      case "worktrees": result = await service.worktrees(); break;
+      case "worktrees": {
+        if (!values.prune) {
+          result = await service.worktrees();
+          break;
+        }
+        const plan = await service.worktreePrunePlan();
+        const records = values.yes && plan.records.length ? await service.pruneWorktrees(plan) : plan.records;
+        const message = !records.length ? "没有可清理的失效工作树记录。" : values.yes
+          ? `已清理 ${records.length} 条失效工作树记录。`
+          : "仅清除 Git 失效登记。现有目录和分支会保留。确认后加 --yes 执行。";
+        result = { prune_records: records.map(({ branch, path }) => ({ branch, path })), message };
+        break;
+      }
       case "replies": result = await service.replies(value, listOptions(values, 3, 6).limit); break;
       case "resume": result = await service.resume(value); break;
       case "dismiss": result = await service.dismiss(value); break;

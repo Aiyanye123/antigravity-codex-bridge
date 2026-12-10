@@ -14,7 +14,8 @@ import { managedChild, managedDirectory, readTaskFileIdentity, sameTaskFileIdent
 import { excerpt, outcomePrefixLimit, parseOutcome, recentReplies } from "./receipt.mjs";
 import { decodeTurnEvidence } from "./turn-evidence.mjs";
 import { ambiguousTaskMatchDetail, dismissTask, ongoing, refreshTask, worktreeOccupancy } from "./task-state.mjs";
-import { inspectWorktree, repository, worktreeOverview } from "./worktree.mjs";
+import { assertMissingWorktreePruneIdle, inspectWorktree, planMissingWorktreePrune, pruneMissingWorktreeRecords,
+  repository, worktreeOverview } from "./worktree.mjs";
 import { displayCommand } from "./tui-command.mjs";
 
 const { bindingWorktree, defaultSession, getBinding, migrateBindingCliSettings, sameWorkspace, saveBinding, saveBindingCliSettings,
@@ -575,6 +576,21 @@ export function openTuiService(config, {
         .map(row => ({ ...row, workspace: row.known_workspace, worktree: bindingWorktree(row) }));
       return worktreeOverview(config.workspace, bindings, () => worktreeOccupancy(database),
         { includeAll: true, includeOccupants: includeDetails });
+    },
+    async worktreePrunePlan() {
+      const plan = await planMissingWorktreePrune(config.workspace);
+      if (plan.records.length) assertMissingWorktreePruneIdle(config.workspace, plan.records, worktreeOccupancy(database));
+      return plan;
+    },
+    async pruneWorktrees(confirmed) {
+      const plan = await planMissingWorktreePrune(config.workspace);
+      if (!isDeepStrictEqual(confirmed, plan)) throw new Error("可清理的失效记录已变更，请重新检查后确认。");
+      if (!plan.records.length) return [];
+      return transaction(database, () => {
+        assertMissingWorktreePruneIdle(config.workspace, plan.records, worktreeOccupancy(database));
+        pruneMissingWorktreeRecords(plan);
+        return plan.records;
+      });
     },
     stopReading: () => reader.close(),
     async close() {
