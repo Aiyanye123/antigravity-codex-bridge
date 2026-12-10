@@ -23,7 +23,7 @@ import { clearAbandonedLiveProgress, createLiveProgress } from "./live-progress.
 
 const {
   bindingWorktree, CodexReader, defaultSession, getBinding, markAccepted, openDatabase, queueTask,
-  sameWorkspace, saveBinding, startDesktop, threadIdFrom, transaction, workspacePath,
+  sameWorkspace, saveBinding, saveBindingCliSettings, startDesktop, threadIdFrom, transaction, workspacePath,
 } = core;
 const [, , directory, statePath, codex, defaultMode = "app", ...extraArgs] = process.argv;
 if (!["app", "cli"].includes(defaultMode) || extraArgs.length) {
@@ -96,6 +96,7 @@ async function bindingOverview(owner, reconcileWriters = true) {
     return {
       session_name: row.session_name, thread_id: row.thread_id, pending_task_id: row.pending_task_id,
       workspace: directory, worktree: bindingWorktree(row), execution_mode: row.execution_mode,
+      cli_model: row.cli_model, cli_effort: row.cli_effort,
       latest_task: latestTasks.get(row.session_name) ?? null,
     };
   }));
@@ -301,6 +302,9 @@ function failBeforeDispatch(owner, sessionName, task, detail) {
     if (previous) {
       saveBinding(database, owner, sessionName, previous.thread_id, previous.pending_task_id,
         previous.workspace, bindingWorktree(previous), previous.execution_mode);
+      if (previous.thread_id) {
+        saveBindingCliSettings(database, owner, sessionName, previous.thread_id, previous.cli_model, previous.cli_effort);
+      }
     } else {
       database.prepare("DELETE FROM bindings WHERE owner = ? AND session_name = ?").run(owner, sessionName);
     }
@@ -378,7 +382,13 @@ async function validateDirectModel(directory, options) {
   finally { await targetReader.close(); }
 }
 
-async function launchDirect(owner, sessionName, task, target, { sandbox, approvalPolicy, model, effort, imagePaths, hasDirectOverrides }) {
+async function launchDirect(owner, sessionName, task, target, { sandbox, approvalPolicy, model, effort, imagePaths }) {
+  const explicitModelSettings = Boolean(model || effort);
+  if (!explicitModelSettings && target.threadId && target.threadId === task.previousBinding?.thread_id) {
+    model = task.previousBinding.cli_model ?? undefined;
+    effort = task.previousBinding.cli_effort ?? undefined;
+  }
+  const hasDirectOverrides = Boolean(sandbox || approvalPolicy || model || effort || imagePaths.length);
   let run;
   try {
     const checkResumedModel = target.threadId && (model || effort)
@@ -389,7 +399,7 @@ async function launchDirect(owner, sessionName, task, target, { sandbox, approva
     const liveProgress = createLiveProgress(stateRoot, { id: task.id, owner, session_name: sessionName });
     run = new DirectRun(codex, target.directory, sandbox, approvals => storeApprovals(task.id, approvals), liveProgress);
     directRuns.set(task.id, run);
-    const turnId = await run.start({
+    const { turnId, turnModel } = await run.start({
       threadId: target.threadId, taskId: task.id, message: task.message, sandbox, approvalPolicy,
       model: validatedModel, effort, imagePaths, checkResumedModel,
       onThread: threadId => database.prepare("UPDATE tasks SET thread_id = ? WHERE id = ? AND writer_pid = ?")
@@ -399,6 +409,9 @@ async function launchDirect(owner, sessionName, task, target, { sandbox, approva
       markAccepted(database, task.id, run.threadId, turnId, process.pid);
       database.prepare("UPDATE tasks SET dispatch_deadline = NULL WHERE id = ?").run(task.id);
       setBindingMode(owner, sessionName, run.threadId, "cli");
+      if (explicitModelSettings) {
+        saveBindingCliSettings(database, owner, sessionName, run.threadId, turnModel, effort);
+      }
     });
     storeApprovals(task.id, run.approvals);
     run.finished = finishDirect(task.id, run);
@@ -418,7 +431,7 @@ async function launchDirect(owner, sessionName, task, target, { sandbox, approva
     directRuns.delete(task.id);
     if (!stopping && target.threadId && threadHasActiveWriter(error)) {
       if (hasDirectOverrides) {
-        failBeforeDispatch(owner, sessionName, task, 'Another process is using this Codex chat. The App queue did not receive this task. Wait for the chat to be available, or confirm switching to execution_mode: "app" with the chat settings, without CLI overrides, and with images sent as workspace paths.');
+        failBeforeDispatch(owner, sessionName, task, 'Another process is using this Codex chat. The App queue did not receive this task. Wait for the chat to be available, or confirm switching to execution_mode: "app". The App queue uses the chat settings. Omit CLI overrides and pass images as workspace paths if retrying in App mode.');
         taskChanges.emit(task.id);
         return "failed";
       }
@@ -532,8 +545,8 @@ server.registerTool("submit", {
     execution_mode: z.enum(["app", "cli"]).optional(),
     sandbox: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional().describe("CLI sandbox override. Defaults to the Codex configuration."),
     approval_policy: z.enum(["never", "on-request", "untrusted"]).optional().describe("CLI approval policy override."),
-    model: z.string().trim().min(1).optional().describe("CLI model ID. Checked against the workspace or existing chat's provider."),
-    effort: z.string().trim().min(1).optional().describe("CLI reasoning effort. The target model must support it."),
+    model: z.string().trim().min(1).optional().describe("CLI model ID. Checked against the workspace or existing chat's provider. Omit both model and effort to use saved CLI settings."),
+    effort: z.string().trim().min(1).optional().describe("CLI reasoning effort. The target model must support it. Explicit model or effort replaces the saved pair once the turn is accepted."),
     persist_thread_settings: z.boolean().default(false).describe("Set to true only with the user's explicit consent. Allows changes to the default model or reasoning effort for later turns in an existing chat."),
     image_paths: z.array(z.string().min(1)).max(10).optional().describe("Up to 10 absolute local PNG, JPEG, or WebP paths, up to 10 MiB each. CLI sends native images. App references workspace paths and stages copies of external images."),
     file_paths: z.array(z.string().min(1)).max(10).optional().describe("Up to 10 absolute local regular file paths without symlinks, up to 20 MiB each. Both modes reference workspace files and stage copies of external files. Use image_paths for images."),
@@ -557,7 +570,6 @@ server.registerTool("submit", {
   if (threadId && isolated) throw new Error("Worktrees require a new chat. Choose an unbound parallel session or explicitly start a new chat.");
   const mode = requestedMode ?? (threadId && binding?.thread_id ? binding.execution_mode : defaultMode);
   const hasCliOptions = Boolean(sandbox || approvalPolicy || model || effort);
-  const hasDirectOverrides = hasCliOptions || imagePaths.length > 0;
   if (mode === "app" && (hasCliOptions || persistThreadSettings)) {
     throw new Error('App mode does not accept CLI-only options. Use execution_mode: "cli".');
   }
@@ -619,7 +631,7 @@ server.registerTool("submit", {
     }
     if (mode === "cli") {
       const launch = launchDirect(owner, sessionName, task, target, {
-        sandbox, approvalPolicy, model, effort, imagePaths: nativeImages, hasDirectOverrides,
+        sandbox, approvalPolicy, model, effort, imagePaths: nativeImages,
       });
       directLaunches.add(launch);
       let result;

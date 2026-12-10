@@ -17,6 +17,8 @@ const bindingsSchema = `CREATE TABLE IF NOT EXISTS bindings (
   worktree_branch TEXT,
   worktree_base_commit TEXT,
   execution_mode TEXT NOT NULL DEFAULT 'app',
+  cli_model TEXT,
+  cli_effort TEXT,
   PRIMARY KEY (owner, session_name)
 )`;
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
@@ -111,6 +113,7 @@ function openDatabase(path) {
       }
     });
   }
+  migrateBindingCliSettings(database);
   const legacyModes = database.prepare(`
     SELECT 1 FROM bindings WHERE execution_mode IN ('desktop', 'direct')
     UNION ALL SELECT 1 FROM tasks WHERE execution_mode IN ('desktop', 'direct') LIMIT 1
@@ -159,6 +162,17 @@ function transaction(database, operation) {
   }
 }
 
+function migrateBindingCliSettings(database) {
+  const missing = () => {
+    const existing = new Set(database.prepare("PRAGMA table_info(bindings)").all().map(column => column.name));
+    return ["cli_model", "cli_effort"].filter(column => !existing.has(column));
+  };
+  if (!missing().length) return;
+  transaction(database, () => {
+    for (const column of missing()) database.exec(`ALTER TABLE bindings ADD COLUMN ${column} TEXT`);
+  });
+}
+
 function getBinding(database, owner, sessionName = defaultSession) {
   return database.prepare("SELECT * FROM bindings WHERE owner = ? AND session_name = ?").get(owner, sessionName);
 }
@@ -172,9 +186,16 @@ function saveBinding(database, owner, sessionName, threadId, pendingTaskId, work
       pending_task_id = excluded.pending_task_id, workspace = excluded.workspace,
       repo_root = excluded.repo_root, worktree_path = excluded.worktree_path,
       worktree_branch = excluded.worktree_branch, worktree_base_commit = excluded.worktree_base_commit,
-      execution_mode = excluded.execution_mode
+      execution_mode = excluded.execution_mode,
+      cli_model = CASE WHEN bindings.thread_id = excluded.thread_id THEN bindings.cli_model END,
+      cli_effort = CASE WHEN bindings.thread_id = excluded.thread_id THEN bindings.cli_effort END
   `).run(owner, sessionName, threadId, pendingTaskId, workspace,
     worktree?.repo_root ?? null, worktree?.path ?? null, worktree?.branch ?? null, worktree?.base_commit ?? null, executionMode);
+}
+
+function saveBindingCliSettings(database, owner, sessionName, threadId, model, effort) {
+  database.prepare("UPDATE bindings SET cli_model = ?, cli_effort = ? WHERE owner = ? AND session_name = ? AND thread_id = ?")
+    .run(model ?? null, effort ?? null, owner, sessionName, threadId);
 }
 
 function bindingWorktree(binding) {
@@ -194,9 +215,11 @@ function markAccepted(database, taskId, threadId, turnId, writerPid = null) {
   if (update.changes) {
     database.prepare(`
       UPDATE bindings SET thread_id = ?, pending_task_id = NULL,
-        workspace = (SELECT workspace FROM tasks WHERE id = ?)
+        workspace = (SELECT workspace FROM tasks WHERE id = ?),
+        cli_model = CASE WHEN thread_id = ? THEN cli_model END,
+        cli_effort = CASE WHEN thread_id = ? THEN cli_effort END
       WHERE pending_task_id = ? AND (owner, session_name) = (SELECT owner, session_name FROM tasks WHERE id = ?)
-    `).run(threadId, taskId, taskId, taskId);
+    `).run(threadId, taskId, threadId, threadId, taskId, taskId);
   }
 }
 
@@ -423,6 +446,7 @@ class CodexReader {
 }
 
 module.exports = {
-  bindingWorktree, childLifecycle, CodexReader, defaultSession, getBinding, markAccepted, openDatabase, queueTask, recordResult, saveBinding,
+  bindingWorktree, childLifecycle, CodexReader, defaultSession, getBinding, markAccepted, migrateBindingCliSettings,
+  openDatabase, queueTask, recordResult, saveBinding, saveBindingCliSettings,
   sameWorkspace, startDesktop, taskMarker, threadIdFrom, transaction, workspacePath,
 };

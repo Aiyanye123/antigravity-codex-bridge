@@ -21,6 +21,8 @@ const usage = `用法
   bind <Codex 链接或 UUID>             绑定或改绑
   unbind --yes                        解绑
   mode <app|cli>                      切换已绑定会话的执行模式
+  model <模型 ID> [--effort <强度>]    为已绑定的空闲会话保存 CLI 模型
+  model --clear                       清除 CLI 模型和强度，跟随 Codex 默认
   tasks                               列出近期任务
   resume <任务 ID>                    重开待发 App 草稿
   dismiss <任务 ID> --yes              放弃草稿或停止跟踪
@@ -48,11 +50,13 @@ const optionTypes = {
   workspace: { type: "string" }, scope: { type: "string" }, "state-db": { type: "string" }, codex: { type: "string" },
   "default-mode": { type: "string" }, owner: { type: "string" }, session: { type: "string" }, limit: { type: "string" },
   cursor: { type: "string" }, directory: { type: "string" }, query: { type: "string" },
+  effort: { type: "string" }, clear: { type: "boolean" },
   demo: { type: "boolean" },
   json: { type: "boolean" }, yes: { type: "boolean" }, help: { type: "boolean", short: "h" },
 };
 const commandOptions = {
   sessions: [], bind: ["owner", "session"], unbind: ["owner", "session", "yes"], mode: ["owner", "session"],
+  model: ["owner", "session", "effort", "clear"],
   tasks: ["limit"], resume: [], dismiss: ["yes"], replies: ["limit"], threads: ["directory", "cursor", "limit", "query"],
   models: ["cursor", "limit"], worktrees: [],
   monitor: ["demo"],
@@ -180,13 +184,15 @@ export async function runCli(args, {
   }
   const [command, value, ...rest] = positionals;
   if (command && !Object.hasOwn(commandOptions, command)) throw new Error(`未知命令 ${command}。请运行 agydex --help。`);
-  if (rest.length || requiresValue.has(command) !== Boolean(value)) throw new Error("命令参数无效。请运行 agydex --help。");
+  const needsValue = command === "model" ? !values.clear : requiresValue.has(command);
+  if (rest.length || needsValue !== Boolean(value)) throw new Error("命令参数无效。请运行 agydex --help。");
   for (const option of Object.keys(values)) {
     if (!globalOptions.includes(option) && !commandOptions[command]?.includes(option)) {
       throw new Error(`当前命令不接受 --${option}。`);
     }
   }
   if (!command && values.json) throw new Error("--json 需要指定子命令。");
+  if (values.clear && values.effort !== undefined) throw new Error("--clear 不能与 --effort 一起使用。");
   if (["dismiss", "unbind"].includes(command) && !values.yes) {
     throw new Error(command === "dismiss" ?
       "已派出的任务可能仍在 Codex 中运行。确认停止跟踪时请加 --yes。" : "确认解绑时请加 --yes。");
@@ -216,9 +222,11 @@ export async function runCli(args, {
       case "dismiss": result = await service.dismiss(value); break;
       case "bind":
       case "unbind":
+      case "model":
       case "mode": {
         const slot = await service.selectSlot(values.owner?.trim(), session, { allowNew: command === "bind" });
-        result = await service.changeBinding(slot, command, value);
+        const setting = command === "model" ? { model: value, effort: values.effort } : value;
+        result = await service.changeBinding(slot, command, setting);
         break;
       }
     }

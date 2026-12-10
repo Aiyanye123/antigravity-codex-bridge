@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { bridgeActivity, bridgeOpenStatus, cleanupText, displayTime, tabs, workbenchDetails } from "./tui-display.mjs";
+import { bridgeActivity, bridgeOpenStatus, cleanupText, cliModelText, displayTime, tabs, workbenchDetails } from "./tui-display.mjs";
 import { themes } from "./tui-settings.mjs";
 import { createCanvas } from "./tui-frame.mjs";
 import { artHeight, drawLogo } from "./tui-art.mjs";
@@ -10,10 +10,10 @@ import { renderMonitor } from "./tui-monitor-view.mjs";
 
 export const actions = {
   sessions: [["绑定会话", "chooseThread"], ["切换模式", "mode"], ["解绑", "unbind"],
-    ["归档会话", "archiveSession"], ["已归档", "archivedSessions"]],
+    ["归档会话", "archiveSession"], ["已归档", "archivedSessions"], ["切换模型", "model"]],
   tasks: [["重开草稿", "resume"], ["停止跟踪", "dismiss"]],
   threads: [["绑定到桥接会话", "chooseThread"], ["复制链接", "copy"], ["切换目录", "directory"]],
-  models: [["复制模型 ID", "copy"], ["复制强度", "effort"]],
+  models: [["复制模型 ID", "copy"], ["复制强度", "effort"], ["应用到会话", "applyModel"]],
   worktrees: [["复制路径", "copy"], ["清理参考", "cleanup"]],
 };
 
@@ -37,17 +37,20 @@ function plain(value) {
     .replace(/\s+/gu, " ").trim();
 }
 
-function rowContent(board, row, t, locale) {
+function rowContent(board, row, t, locale, compact) {
   const chip = row.execution_mode === "cli" ? "[CLI]" : "[App]";
   switch (board) {
     case "sessions": {
       const identity = [row.session_name, row.owner_short].filter(Boolean).join(" · ");
       const title = row.thread_id ? row.name : identity;
-      const subtitle = row.thread_id ? identity : bridgeActivity(row);
-      return [title, subtitle, [
+      const model = row.thread_id && cliModelText(row, t);
+      const subtitle = model ? [model, identity].join("  ·  ") : bridgeActivity(row);
+      const chips = [
         [bridgeOpenStatus(row, t), row.antigravity?.status === "active" ? "accent" : "faint"],
         [chip, "muted"], ["● " + t(row.busy ? "忙" : row.thread_id ? "空闲" : "未绑定"), row.busy ? "amber" : row.thread_id ? "green" : "faint"],
-      ]];
+      ];
+      if (compact && model) chips.splice(1, 0, [model, "muted"]);
+      return [title, subtitle, chips];
     }
     case "tasks":
       return [row.summary || row.session_name, [row.session_name, displayTime(row.updated_at ?? row.created_at, locale, t)].filter(Boolean).join(" · "),
@@ -182,7 +185,7 @@ function renderList(frame, state, { x, y, w, h }, condensed) {
     const surface = selected ? "select" : "panel";
     if (selected) frame.selected(line, x, w, state.focus.area === "list" ? "▍" : "›");
     frame.target(line, x, w, ["row", index], Math.min(y + h - 1, line + stride - 1));
-    const [title, secondary, chips] = rowContent(board, row, t, state.settings.language);
+    const [title, secondary, chips] = rowContent(board, row, t, state.settings.language, stride === 1);
     const semantic = chips.find(([label]) => label.startsWith("●"));
     frame.put(line, x + 2, "●", semantic?.[1] ?? "accent", surface);
     let right = x + w - 1;

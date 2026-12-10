@@ -1743,6 +1743,129 @@ test("packaged MCP submits CLI overrides and native images with admission safegu
   }
 });
 
+test("packaged MCP applies saved CLI model settings and keeps them scoped to the binding", async t => {
+  const stateRoot = mkdtempSync(path.join(scratch, "cli-model-"));
+  const statePath = path.join(stateRoot, "bridge.sqlite");
+  const workspace = core.workspacePath(stateRoot);
+  const original = randomUUID();
+  const locked = randomUUID();
+  const replacement = randomUUID();
+  const db = core.openDatabase(statePath);
+  t.after(() => db.close());
+  for (const [session, thread] of [["default", original], ["locked", locked]]) {
+    core.saveBinding(db, "owner", session, thread, null, workspace, null, "cli");
+    core.saveBindingCliSettings(db, "owner", session, thread, "first", "high");
+  }
+  const appServer = `
+    const assert = require("node:assert/strict");
+    const { randomUUID } = require("node:crypto");
+    const send = message => console.log(JSON.stringify(message));
+    require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialized") return;
+      if (method === "initialize") return send({ id, result: {} });
+      if (method === "thread/start") return send({ id, result: { thread: { id: randomUUID() } } });
+      if (method === "thread/resume") {
+        if (params.threadId === ${JSON.stringify(locked)}) {
+          return send({ id, error: { code: -32600, message: "thread already has an active writer" } });
+        }
+        return send({ id, result: { thread: { id: params.threadId }, model: "first", modelProvider: "chat-provider" } });
+      }
+      assert.equal(method, "turn/start");
+      const prompt = params.input[0].text.split("\\n")[2];
+      const expected = {
+        "saved settings": ["first", "high"],
+        "explicit settings": ["second", "medium"],
+        "updated settings": ["second", "medium"],
+        "rejected new chat": [undefined, undefined],
+        "new chat": [undefined, undefined],
+      };
+      assert.deepEqual([params.model, params.effort], expected[prompt]);
+      if (prompt === "rejected new chat") {
+        return send({ id, error: { code: -32600, message: "request refused" } });
+      }
+      const turn = { id: randomUUID(), status: "completed", items: [] };
+      send({ method: "turn/started", params: { threadId: params.threadId, turn } });
+      send({ id, result: { turn } });
+      send({ method: "turn/completed", params: { threadId: params.threadId, turn } });
+    });
+  `;
+  const program = `
+    const childProcess = require("node:child_process");
+    const { spawn } = childProcess;
+    childProcess.spawn = (_, __, options) => spawn(process.execPath, ["-e", ${JSON.stringify(appServer)}], options);
+    const core = require("./core.cjs");
+    const assert = require("node:assert/strict");
+    const workspace = ${JSON.stringify(workspace)};
+    core.CodexReader = class {
+      close() {}
+      async read(method, params) {
+        if (method === "thread/read") return { thread: { id: params.threadId, cwd: workspace } };
+        assert.equal(method, "model/list");
+        assert.equal(params.modelProvider, "chat-provider");
+        return { data: [
+          { model: "first", supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
+          { id: "second-id", model: "second", supportedReasoningEfforts: [{ reasoningEffort: "medium" }] },
+        ] };
+      }
+    };
+    core.queueTask = async () => { throw new Error("unexpected App queue call"); };
+    process.argv = ["node", "mcp", workspace, ${JSON.stringify(statePath)}, "mock-codex", "cli"];
+    require("./mcp.cjs");
+  `;
+  const client = new Client({ name: "cli-model-settings-test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
+  t.after(() => client.close());
+  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  async function call(name, args) {
+    const result = await invoke(name, args);
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return result.structuredContent ?? JSON.parse(result.content[0].text);
+  }
+  async function accepted(prompt, args = {}) {
+    const task = await call("submit", { prompt, ...args });
+    const result = await call("status", { task_id: task.task_id, wait_seconds: 3 });
+    assert.equal(result.state, "no_report", result.detail);
+    return task;
+  }
+  const settings = (row = core.getBinding(db, "owner")) => [row.cli_model, row.cli_effort];
+
+  await accepted("saved settings");
+  assert.deepEqual(settings((await call("status", {})).bindings.find(row => row.session_name === "default")), ["first", "high"]);
+  const requiresConsent = await invoke("submit", { prompt: "explicit settings", model: "second-id" });
+  assert.equal(requiresConsent.isError, true);
+  assert.match(requiresConsent.content[0].text, /persist_thread_settings/);
+  const invalid = await call("submit", { prompt: "invalid model", model: "other-provider", persist_thread_settings: true });
+  assert.match(invalid.detail, /Model other-provider was not found/);
+  assert.deepEqual(settings(), ["first", "high"]);
+  await accepted("explicit settings", { model: "second-id", effort: "medium", persist_thread_settings: true });
+  assert.deepEqual(settings((await call("list_tasks", {})).bindings.find(row => row.session_name === "default")), ["second", "medium"]);
+  await accepted("updated settings");
+
+  const conflict = await call("submit", { prompt: "locked chat", session_name: "locked" });
+  assert.equal(conflict.state, "dispatch_failed");
+  assert.equal(conflict.app_fallback, false);
+  assert.match(conflict.detail, /Wait for the chat to be available/);
+  const lockedBinding = () => core.getBinding(db, "owner", "locked");
+  await call("bind", { session: locked, session_name: "locked" });
+  assert.deepEqual(settings(lockedBinding()), ["first", "high"]);
+  await call("bind", { session: replacement, session_name: "locked" });
+  assert.deepEqual(settings(lockedBinding()), [null, null]);
+  core.saveBindingCliSettings(db, "owner", "locked", replacement, "second", "medium");
+  await call("unbind", { session_name: "locked" });
+  assert.equal(lockedBinding(), undefined);
+  await call("bind", { session: replacement, session_name: "locked" });
+  assert.deepEqual(settings(lockedBinding()), [null, null]);
+
+  const rejected = await call("submit", { prompt: "rejected new chat", new_chat: true });
+  assert.equal(rejected.state, "dispatch_failed");
+  assert.equal(core.getBinding(db, "owner").thread_id, original);
+  assert.deepEqual(settings(), ["second", "medium"]);
+  const newTask = await accepted("new chat", { new_chat: true });
+  assert.notEqual(newTask.thread_id, original);
+  assert.deepEqual(settings(), [null, null]);
+});
+
 test("live progress coalesces bursts into an atomic replacement and tolerates unavailable storage", async () => {
   const stateRoot = mkdtempSync(path.join(scratch, "heartbeat-writer-"));
   const task = { id: randomUUID(), owner: "owner", session_name: "default", thread_id: randomUUID(), writer_pid: process.pid };

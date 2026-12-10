@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, promisify } from "node:util";
 import core from "../core.cjs";
-import { listCodexModels, listCodexThreads } from "./codex-discovery.mjs";
+import { listCodexModels, listCodexThreads, readCodexModel, validateModelOverrides } from "./codex-discovery.mjs";
 import { prepareAppDraft } from "./draft-specs.mjs";
 import { hasStagedAttachments } from "./attachments.mjs";
 import { managedChild, managedDirectory, readTaskFileIdentity, sameTaskFileIdentity,
@@ -17,7 +17,8 @@ import { ambiguousTaskMatchDetail, dismissTask, ongoing, refreshTask, worktreeOc
 import { inspectWorktree, repository, worktreeOverview } from "./worktree.mjs";
 import { displayCommand } from "./tui-command.mjs";
 
-const { bindingWorktree, defaultSession, getBinding, sameWorkspace, saveBinding, threadIdFrom, transaction, workspacePath } = core;
+const { bindingWorktree, defaultSession, getBinding, migrateBindingCliSettings, sameWorkspace, saveBinding, saveBindingCliSettings,
+  threadIdFrom, transaction, workspacePath } = core;
 const busyStates = [...ongoing];
 const stateParams = busyStates.map(() => "?").join(", ");
 const taskColumns = `id, owner, session_name, workspace, thread_id, execution_mode, state, created_at, updated_at,
@@ -168,6 +169,11 @@ function busyReasons(database, owner, sessionName, threadIds) {
   return reasons;
 }
 
+function assertIdle(database, owner, sessionName, threadIds, message) {
+  const reasons = busyReasons(database, owner, sessionName, threadIds);
+  if (reasons.length) throw new Error(`${message} ${reasons.join("。")}。`);
+}
+
 export function openTuiService(config, {
   readOnly = false, reader, openDesktop = core.startDesktop, readConversations = listAntigravityConversations,
   conversationIndex = join(homedir(), ".gemini", "antigravity-cli", "conversation_summaries.db"),
@@ -183,6 +189,12 @@ export function openTuiService(config, {
   } catch (error) {
     database.close();
     throw new Error("无法读取桥接数据库。请确认所选数据库由当前版本的桥接器使用。", { cause: error });
+  }
+  try {
+    if (!readOnly) migrateBindingCliSettings(database);
+  } catch (error) {
+    database.close();
+    throw error;
   }
   reader ??= new core.CodexReader(config.codex, { cwd: config.workspace });
   const stateRoot = dirname(config.stateDb);
@@ -259,6 +271,7 @@ export function openTuiService(config, {
       const reasons = busyReasons(db, owner, sessionName, ids);
       result.push({ owner, session_name: sessionName, binding, workspace: directory,
         thread_id: binding?.thread_id ?? null, execution_mode: binding?.execution_mode ?? config.defaultMode,
+        cli_model: binding?.cli_model ?? null, cli_effort: binding?.cli_effort ?? null,
         busy: reasons.length > 0, busy_reasons: reasons,
         ...(includeDetails && { branch: scope.branch(directory, local) ?? binding?.worktree_branch }) });
     };
@@ -358,6 +371,24 @@ export function openTuiService(config, {
     throw new Error("在当前工作区找不到这个会话。请先运行 sessions 确认会话名和短码。");
   }
 
+  async function withSessionCatalog(slot, operation) {
+    const { owner, session_name: sessionName, binding } = slot;
+    if (!binding?.thread_id) throw new Error("这个会话还没有绑定 Codex 会话。");
+    if (!isDeepStrictEqual({ ...getBinding(database, owner, sessionName) }, binding)) throw new Error(changed);
+    assertIdle(database, owner, sessionName, JSON.stringify([binding.thread_id]), "请等会话空闲后再切换模型。");
+    const { directory } = await readThread(binding.thread_id);
+    const scope = await workspaceScope();
+    if (!scope.includes({ workspace: directory })) throw new Error("目标 Codex 会话不在当前工作区或关联工作树下。");
+    const catalogReader = directory === config.workspace ? reader : new core.CodexReader(config.codex, { cwd: directory });
+    try {
+      return await operation(catalogReader, directory);
+    } catch (error) {
+      throw new Error(`无法验证模型设置。 ${error.message}`, { cause: error });
+    } finally {
+      if (catalogReader !== reader) await catalogReader.close();
+    }
+  }
+
   async function changeBinding(slot, action, value) {
     const { owner, session_name: sessionName, binding } = slot;
     const threadId = action === "bind" ? parseThread(value) : binding?.thread_id;
@@ -367,15 +398,13 @@ export function openTuiService(config, {
       const row = getBinding(database, owner, sessionName);
       return row ? { ...row } : null;
     };
-    const checkIdle = () => {
-      const reasons = busyReasons(database, owner, sessionName, threadIds);
-      if (reasons.length) throw new Error(`会话暂时无法变更。 ${reasons.join("。")}。`);
-    };
+    const checkIdle = () => assertIdle(database, owner, sessionName, threadIds, action === "model"
+      ? "请等会话空闲后再切换模型。" : "会话暂时无法变更。");
     if (!isDeepStrictEqual(current(), binding)) throw new Error(changed);
     checkIdle();
     if (action !== "bind" && !threadId) throw new Error("这个会话还没有绑定 Codex 会话。");
     const related = relatedBindings(database, threadIds);
-    let thread, worktree;
+    let thread, worktree, model, effort;
     if (action === "bind") {
       thread = await readThread(threadId);
       const scope = await workspaceScope();
@@ -383,6 +412,15 @@ export function openTuiService(config, {
       worktree = await inspectWorktree(thread.directory);
       const previous = bindingWorktree(binding);
       if (worktree && previous && sameWorkspace(worktree.path, previous.path)) worktree.base_commit = previous.base_commit;
+    }
+    if (action === "model") {
+      model = value.model?.trim();
+      effort = value.effort?.trim();
+      if (model === "" || effort === "" || (effort && !model)) throw new Error("请选择模型后再指定推理强度。");
+      if (model) {
+        model = await withSessionCatalog(slot, (catalogReader, directory) =>
+          validateModelOverrides(catalogReader, directory, { model, effort }));
+      }
     }
     return transaction(database, () => {
       if (!isDeepStrictEqual(current(), binding) || !isDeepStrictEqual(relatedBindings(database, threadIds), related)) {
@@ -393,14 +431,21 @@ export function openTuiService(config, {
         saveBinding(database, owner, sessionName, threadId, null, thread.directory, worktree, binding?.execution_mode ?? config.defaultMode);
       } else if (action === "unbind") {
         database.prepare("DELETE FROM bindings WHERE owner = ? AND session_name = ?").run(owner, sessionName);
+      } else if (action === "model") {
+        saveBindingCliSettings(database, owner, sessionName, threadId, model, effort);
       } else {
         database.prepare("UPDATE bindings SET execution_mode = ? WHERE owner = ? AND session_name = ?").run(value, owner, sessionName);
       }
       const result = current();
-      const messages = { bind: "已绑定 Codex 会话。", unbind: "已解绑。", mode: `已切换为 ${value === "cli" ? "CLI" : "App"} 模式。` };
+      const messages = { bind: "已绑定 Codex 会话。", unbind: "已解绑。", mode: `已切换为 ${value === "cli" ? "CLI" : "App"} 模式。`,
+        model: model ? "CLI 模型设置已保存。" : "已恢复为跟随 Codex 默认。" };
       return { owner, session_name: sessionName, thread_id: result?.thread_id ?? null,
         execution_mode: result?.execution_mode ?? null, message: messages[action],
-        ...(action === "mode" && value === "cli" && { note: cliFallbackNote }) };
+        ...(action === "model" && { cli_model: result.cli_model, cli_effort: result.cli_effort,
+          ...(result.execution_mode === "app" && { note: "仅 CLI 生效。" }) }),
+        ...(action === "mode" && value === "cli" && {
+          note: result.cli_model || result.cli_effort ? "使用已保存的 CLI 模型设置派单时，会话被占用则需等待空闲。" : cliFallbackNote,
+        }) };
     });
   }
 
@@ -520,6 +565,10 @@ export function openTuiService(config, {
       return { ...page, threads: page.threads.filter(row => `${row.name ?? ""} ${row.thread_id}`.toLowerCase().includes(filter)) };
     },
     models: ({ cursor, limit = 30 } = {}) => listCodexModels(reader, config.workspace, { cursor, limit }),
+    sessionModels: (slot, { cursor, limit = 30 } = {}) =>
+      withSessionCatalog(slot, (catalogReader, directory) => listCodexModels(catalogReader, directory, { cursor, limit })),
+    sessionModel: (slot, model) =>
+      withSessionCatalog(slot, (catalogReader, directory) => readCodexModel(catalogReader, directory, model)),
     async worktrees({ includeDetails = false } = {}) {
       const scope = await workspaceScope();
       const bindings = bindingRows().filter(row => scope.includes({ ...row, workspace: row.known_workspace }))

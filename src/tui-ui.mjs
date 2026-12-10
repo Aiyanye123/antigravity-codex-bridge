@@ -595,7 +595,7 @@ export async function runTui(service, config, {
       });
   }
 
-  function chooseSessions(test, title, submit, { focused, includeNew = false } = {}) {
+  function chooseSessions(test, title, submit, { focused, includeNew = false, noMatches = "当前工作区没有符合条件的会话。" } = {}) {
     if (focused && test(focused)) {
       submit(focused);
       return;
@@ -612,11 +612,38 @@ export async function runTui(service, config, {
       };
       const entries = await loadEntries(true);
       if (exited || scroll !== origin || modal || prompt) return;
-      if (!entries.length && !includeNew) throw new Error("当前工作区没有符合条件的会话。");
+      if (!entries.length && !includeNew) throw new Error(noMatches);
       choose(entries, title, submit, includeNew ? {
         reload: () => loadEntries(false),
         emptyLabel: "等待可绑定的 agydex 会话…",
       } : undefined);
+    });
+  }
+
+  const canSetModel = slot => slot.thread_id && !slot.busy && !hiddenByArchive(slot);
+
+  function chooseModelEffort(slot, model) {
+    const entries = [{ value: null, label: t("默认强度") },
+      ...model.supported_reasoning_efforts.map(value => ({ value, label: value }))];
+    const index = slot.cli_model === model.model ? entries.findIndex(entry => entry.value === slot.cli_effort) : 0;
+    choose(entries, t("推理强度 · {0}", model.model), effort =>
+      operate(() => change(slot, "model", { model: model.model, effort })), { index: Math.max(0, index) });
+  }
+
+  function chooseSessionModel(slot, cursor) {
+    const origin = scroll;
+    return operate(async () => {
+      const { models, next_cursor: next } = await service.sessionModels(slot, { cursor });
+      if (exited || scroll !== origin || modal || prompt) return;
+      const entries = [{ value: null, label: t("跟随 Codex 默认") },
+        ...models.map(model => ({ value: model, label: model.model }))];
+      if (next && next !== cursor) entries.push({ value: next, label: t("下一页模型") });
+      const index = slot.cli_model ? entries.findIndex(entry => entry.value?.model === slot.cli_model) : 0;
+      choose(entries, t("CLI 模型 · {0}", slot.session_name), selected => {
+        if (typeof selected === "string") return chooseSessionModel(slot, selected);
+        if (!selected) return operate(() => change(slot, "model", {}));
+        return chooseModelEffort(slot, selected);
+      }, { index: Math.max(0, index) });
     });
   }
 
@@ -697,6 +724,9 @@ export async function runTui(service, config, {
             t("执行模式 · {0}", slot.session_name), mode => operate(() => change(slot, "mode", mode)),
             { index: slot.execution_mode === "cli" ? 1 : 0 });
         }, { focused: view === "sessions" ? row : undefined });
+      case "model":
+        requireRow(row, "sessions");
+        return chooseSessionModel(row);
       case "archiveSession":
         requireRow(row, "sessions");
         if (row.antigravity?.status === "active") throw new Error("Antigravity 对话仍打开，无法归档。");
@@ -729,6 +759,15 @@ export async function runTui(service, config, {
         requireRow(row, "models");
         return choose(row.supported_reasoning_efforts.map(value => ({ value, label: value })),
           "选择要复制的推理强度", effort => copy(`${row.model} / ${effort}`));
+      case "applyModel":
+        requireRow(row, "models");
+        return chooseSessions(canSetModel, "选择空闲会话", slot => {
+          const origin = scroll;
+          return operate(async () => {
+            const model = await service.sessionModel(slot, row.model);
+            if (!exited && scroll === origin && !modal && !prompt) chooseModelEffort(slot, model);
+          });
+        }, { noMatches: "没有空闲的已绑定会话，请等会话空闲后再试。" });
       case "cleanup":
         requireRow(row, "worktrees");
         modal = { kind: "help", title: t("清理参考"), scroll: freshScroll(),
