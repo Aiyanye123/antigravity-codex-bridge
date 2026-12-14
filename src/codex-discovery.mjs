@@ -9,7 +9,12 @@ async function readDiscovery(reader, method, params, operation) {
 }
 
 async function readModelConfiguration(reader, workspace) {
-  const { config } = await readDiscovery(reader, "config/read", { cwd: workspace }, "read the Codex workspace configuration");
+  const { config } = await readDiscovery(
+    reader,
+    "config/read",
+    { cwd: workspace },
+    "read the Codex workspace configuration",
+  );
   return {
     model_provider: config.model_provider || null,
     model: config.model || null,
@@ -18,9 +23,16 @@ async function readModelConfiguration(reader, workspace) {
 }
 
 async function readModelPage(reader, provider, { cursor, limit }) {
-  const { data, nextCursor } = await readDiscovery(reader, "model/list", {
-    ...(provider && { modelProvider: provider }), cursor, limit,
-  }, "read the Codex model catalog");
+  const { data, nextCursor } = await readDiscovery(
+    reader,
+    "model/list",
+    {
+      ...(provider && { modelProvider: provider }),
+      cursor,
+      limit,
+    },
+    "read the Codex model catalog",
+  );
   return { models: data, nextCursor: nextCursor ?? null };
 }
 
@@ -30,21 +42,26 @@ async function findModel(reader, workspace, { model, resumed }) {
     : await readModelConfiguration(reader, workspace);
   const name = model ?? settings.model;
   if (resumed && !name) throw new Error("Codex did not return the bound chat's model. Cannot verify reasoning effort.");
-  if (resumed && !settings.model_provider) throw new Error("Codex did not return the bound chat's model provider. Cannot verify model settings.");
+  if (resumed && !settings.model_provider)
+    throw new Error("Codex did not return the bound chat's model provider. Cannot verify model settings.");
   let cursor;
   for (;;) {
     const { models, nextCursor } = await readModelPage(reader, settings.model_provider, { cursor, limit: 100 });
-    const entry = models.find(entry => name ? entry.model === name || entry.id === name : entry.isDefault);
+    const entry = models.find((entry) => (name ? entry.model === name || entry.id === name : entry.isDefault));
     if (entry) return entry;
     if (!nextCursor || nextCursor === cursor) break;
     cursor = nextCursor;
   }
-  throw new Error(name ? `Model ${name} was not found in the Codex catalog.` : "The Codex catalog has no default model. Cannot verify reasoning effort.");
+  throw new Error(
+    name
+      ? `Model ${name} was not found in the Codex catalog.`
+      : "The Codex catalog has no default model. Cannot verify reasoning effort.",
+  );
 }
 
 export async function validateModelOverrides(reader, workspace, { model, effort, resumed }) {
   const entry = await findModel(reader, workspace, { model, resumed });
-  if (effort && !entry.supportedReasoningEfforts.some(option => option.reasoningEffort === effort)) {
+  if (effort && !entry.supportedReasoningEfforts.some((option) => option.reasoningEffort === effort)) {
     throw new Error(`Model ${entry.model} does not support reasoning effort ${effort}.`);
   }
   return model ? entry.model : undefined;
@@ -63,10 +80,12 @@ function catalogEntry(model, detail) {
     input_modalities: model.inputModalities,
     default_reasoning_effort: model.defaultReasoningEffort,
     supported_reasoning_efforts: model.supportedReasoningEfforts.map(({ reasoningEffort, description }) =>
-      detail === "full" ? { reasoning_effort: reasoningEffort, description } : reasoningEffort),
+      detail === "full" ? { reasoning_effort: reasoningEffort, description } : reasoningEffort,
+    ),
     default_service_tier: model.defaultServiceTier ?? null,
     service_tiers: (model.serviceTiers ?? []).map(({ id, name, description }) =>
-      detail === "full" ? { id, name, description } : name),
+      detail === "full" ? { id, name, description } : name,
+    ),
   };
 }
 
@@ -76,7 +95,7 @@ export async function listCodexModels(reader, workspace, { cursor, limit, detail
   return {
     workspace,
     configured,
-    models: models.map(model => catalogEntry(model, detail)),
+    models: models.map((model) => catalogEntry(model, detail)),
     next_cursor: nextCursor,
   };
 }
@@ -99,15 +118,26 @@ function threadSource(source) {
 }
 
 export async function listCodexThreads(reader, workspace, { cursor, limit }) {
-  const { data, nextCursor } = await readDiscovery(reader, "thread/list", {
-    cwd: workspace, archived: false, sortKey: "updated_at", sortDirection: "desc", cursor, limit,
-    sourceKinds: ["cli", "vscode", "exec", "appServer", "unknown"], modelProviders: [],
-    useStateDbOnly: true,
-  }, "read chats from the Codex state index");
-  const threads = data.filter(thread => thread.cwd === workspace || core.sameWorkspace(thread.cwd, workspace));
+  const { data, nextCursor } = await readDiscovery(
+    reader,
+    "thread/list",
+    {
+      cwd: workspace,
+      archived: false,
+      sortKey: "updated_at",
+      sortDirection: "desc",
+      cursor,
+      limit,
+      sourceKinds: ["cli", "vscode", "exec", "appServer", "unknown"],
+      modelProviders: [],
+      useStateDbOnly: true,
+    },
+    "read chats from the Codex state index",
+  );
+  const threads = data.filter((thread) => thread.cwd === workspace || core.sameWorkspace(thread.cwd, workspace));
   return {
     workspace,
-    threads: threads.map(thread => ({
+    threads: threads.map((thread) => ({
       thread_id: thread.id,
       name: threadName(thread.name),
       updated_at: new Date(thread.updatedAt * 1000).toISOString(),

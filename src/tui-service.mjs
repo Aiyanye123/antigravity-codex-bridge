@@ -9,17 +9,39 @@ import core from "../core.cjs";
 import { listCodexModels, listCodexThreads, readCodexModel, validateModelOverrides } from "./codex-discovery.mjs";
 import { prepareAppDraft } from "./draft-specs.mjs";
 import { hasStagedAttachments } from "./attachments.mjs";
-import { managedChild, managedDirectory, readTaskFileIdentity, sameTaskFileIdentity,
-  taskFileIdentity, taskFileLocation } from "./managed-files.mjs";
+import {
+  managedChild,
+  managedDirectory,
+  readTaskFileIdentity,
+  sameTaskFileIdentity,
+  taskFileIdentity,
+  taskFileLocation,
+} from "./managed-files.mjs";
 import { excerpt, outcomePrefixLimit, parseOutcome, recentReplies } from "./receipt.mjs";
 import { decodeTurnEvidence } from "./turn-evidence.mjs";
 import { ambiguousTaskMatchDetail, dismissTask, ongoing, refreshTask, worktreeOccupancy } from "./task-state.mjs";
-import { assertMissingWorktreePruneIdle, inspectWorktree, planMissingWorktreePrune, pruneMissingWorktreeRecords,
-  repository, worktreeOverview } from "./worktree.mjs";
+import {
+  assertMissingWorktreePruneIdle,
+  inspectWorktree,
+  planMissingWorktreePrune,
+  pruneMissingWorktreeRecords,
+  repository,
+  worktreeOverview,
+} from "./worktree.mjs";
 import { displayCommand } from "./tui-command.mjs";
 
-const { bindingWorktree, defaultSession, getBinding, migrateBindingCliSettings, sameWorkspace, saveBinding, saveBindingCliSettings,
-  threadIdFrom, transaction, workspacePath } = core;
+const {
+  bindingWorktree,
+  defaultSession,
+  getBinding,
+  migrateBindingCliSettings,
+  sameWorkspace,
+  saveBinding,
+  saveBindingCliSettings,
+  threadIdFrom,
+  transaction,
+  workspacePath,
+} = core;
 const busyStates = [...ongoing];
 const stateParams = busyStates.map(() => "?").join(", ");
 const taskColumns = `id, owner, session_name, workspace, thread_id, execution_mode, state, created_at, updated_at,
@@ -37,13 +59,19 @@ function inside(root, directory) {
 
 function knownPath(directory) {
   if (!directory || !isAbsolute(directory)) return null;
-  try { return workspacePath(directory); }
-  catch { return resolve(directory); }
+  try {
+    return workspacePath(directory);
+  } catch {
+    return resolve(directory);
+  }
 }
 
 function parseThread(value) {
-  try { return threadIdFrom(value); }
-  catch { throw new Error("请输入完整的 Codex 会话链接或 UUID。"); }
+  try {
+    return threadIdFrom(value);
+  } catch {
+    throw new Error("请输入完整的 Codex 会话链接或 UUID。");
+  }
 }
 
 function compact(text, limit = 240) {
@@ -55,13 +83,22 @@ async function listAntigravityConversations(cwd) {
   try {
     const executable = process.platform === "win32" ? "agy.exe" : "agy";
     const { stdout } = await run(executable, ["conversations", "list", "--limit", "0"], {
-      cwd, windowsHide: true, timeout: 3000, maxBuffer: 4 * 1024 * 1024,
+      cwd,
+      windowsHide: true,
+      timeout: 3000,
+      maxBuffer: 4 * 1024 * 1024,
     });
     for (const line of stdout.split(/\r?\n/u)) {
-      const match = /^\s*([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})\s+\S+\s+\S+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s+(active|idle)(?:\s+(.*))?$/iu.exec(line);
+      const match =
+        /^\s*([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})\s+\S+\s+\S+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s+(active|idle)(?:\s+(.*))?$/iu.exec(
+          line,
+        );
       if (!match) continue;
       const [, id, status, title] = match;
-      conversations.set(id.toLowerCase(), { status: status.toLowerCase(), title: title === "(untitled)" ? "" : compact(title, 120) });
+      conversations.set(id.toLowerCase(), {
+        status: status.toLowerCase(),
+        title: title === "(untitled)" ? "" : compact(title, 120),
+      });
     }
   } catch {
     // Unknown conversation status keeps the session visible and blocks archiving.
@@ -80,8 +117,11 @@ function conversationWorkspace(workspaceUris, scope) {
   for (const uri of uris) {
     if (typeof uri !== "string" || !uri.startsWith("file:")) continue;
     let directory;
-    try { directory = fileURLToPath(uri); }
-    catch { continue; }
+    try {
+      directory = fileURLToPath(uri);
+    } catch {
+      continue;
+    }
     if (scope.includes({ workspace: directory })) return directory;
   }
   return null;
@@ -93,9 +133,13 @@ function agydexConversations(indexPath, conversations, scope) {
   let index;
   try {
     index = new DatabaseSync(indexPath, { readOnly: true });
-    const rows = index.prepare(`SELECT conversation_id, workspace_uris FROM conversation_summaries
+    const rows = index
+      .prepare(
+        `SELECT conversation_id, workspace_uris FROM conversation_summaries
       WHERE agent_name COLLATE BINARY = 'agydex' AND coalesce(parent_conversation_id, '') = ''
-      ORDER BY last_modified_time DESC`).iterate();
+      ORDER BY last_modified_time DESC`,
+      )
+      .iterate();
     const eligible = [];
     for (const row of rows) {
       const owner = row.conversation_id?.toLowerCase();
@@ -124,11 +168,20 @@ function reportPath(stateRoot, task) {
   return null;
 }
 
-function taskSummary(stateRoot, { report_prefix: report, detail, tool_results_json: json, ...task }, findReport = reportPath) {
+function taskSummary(
+  stateRoot,
+  { report_prefix: report, detail, tool_results_json: json, ...task },
+  findReport = reportPath,
+) {
   const result = parseOutcome(task.state, report);
-  return { ...task, detail: compact(detail), outcome: result?.outcome ?? null,
-    summary: compact(result?.summary || detail || report), report_file: findReport(stateRoot, task),
-    ...(json !== undefined && { evidence: taskEvidence(json) }) };
+  return {
+    ...task,
+    detail: compact(detail),
+    outcome: result?.outcome ?? null,
+    summary: compact(result?.summary || detail || report),
+    report_file: findReport(stateRoot, task),
+    ...(json !== undefined && { evidence: taskEvidence(json) }),
+  };
 }
 
 function taskEvidence(json) {
@@ -136,10 +189,13 @@ function taskEvidence(json) {
     const stored = decodeTurnEvidence(json);
     if (!stored) return null;
     return {
-      commands: (stored.tool_results ?? []).filter(item => typeof item?.command === "string").map(item => ({
-        command: compact(displayCommand(item.display_command || item.command), 160), exit_code: item.exit_code,
-      })),
-      files: (stored.changed_files?.entries ?? []).filter(item => typeof item?.path === "string"),
+      commands: (stored.tool_results ?? [])
+        .filter((item) => typeof item?.command === "string")
+        .map((item) => ({
+          command: compact(displayCommand(item.display_command || item.command), 160),
+          exit_code: item.exit_code,
+        })),
+      files: (stored.changed_files?.entries ?? []).filter((item) => typeof item?.path === "string"),
       truncated: stored.command_count > stored.tool_results?.length || Boolean(stored.changed_files?.truncated),
     };
   } catch (error) {
@@ -149,20 +205,28 @@ function taskEvidence(json) {
 }
 
 function relatedBindings(database, threadIds) {
-  return database.prepare(`
+  return database
+    .prepare(
+      `
     SELECT * FROM bindings WHERE thread_id IN (SELECT value FROM json_each(?)) ORDER BY owner, session_name
-  `).all(threadIds);
+  `,
+    )
+    .all(threadIds);
 }
 
 function busyReasons(database, owner, sessionName, threadIds) {
   const inScope = "((owner = ? AND session_name = ?) OR thread_id IN (SELECT value FROM json_each(?)))";
   const inputs = [owner, sessionName, threadIds];
-  const blockers = database.prepare(`
+  const blockers = database
+    .prepare(
+      `
     SELECT
       EXISTS(SELECT 1 FROM bindings WHERE pending_task_id IS NOT NULL AND ${inScope}) AS pending,
       EXISTS(SELECT 1 FROM tasks WHERE writer_pid IS NOT NULL AND ${inScope}) AS writer,
       EXISTS(SELECT 1 FROM tasks WHERE ${inScope} AND state IN (${stateParams})) AS active
-  `).get(...inputs, ...inputs, ...inputs, ...busyStates);
+  `,
+    )
+    .get(...inputs, ...inputs, ...inputs, ...busyStates);
   const reasons = [];
   if (blockers.pending) reasons.push("有首个任务等待发送或确认");
   if (blockers.writer) reasons.push("Codex CLI 仍占用会话，请回到原桥接会话处理");
@@ -175,10 +239,16 @@ function assertIdle(database, owner, sessionName, threadIds, message) {
   if (reasons.length) throw new Error(`${message} ${reasons.join("。")}。`);
 }
 
-export function openTuiService(config, {
-  readOnly = false, reader, openDesktop = core.startDesktop, readConversations = listAntigravityConversations,
-  conversationIndex = join(homedir(), ".gemini", "antigravity-cli", "conversation_summaries.db"),
-} = {}) {
+export function openTuiService(
+  config,
+  {
+    readOnly = false,
+    reader,
+    openDesktop = core.startDesktop,
+    readConversations = listAntigravityConversations,
+    conversationIndex = join(homedir(), ".gemini", "antigravity-cli", "conversation_summaries.db"),
+  } = {},
+) {
   if (!statSync(config.stateDb, { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`找不到桥接数据库 ${config.stateDb}`);
   }
@@ -207,7 +277,7 @@ export function openTuiService(config, {
   let lastPoll;
 
   async function workspaceScope() {
-    const repo = await repository(config.workspace).catch(error => {
+    const repo = await repository(config.workspace).catch((error) => {
       if (error.code === "ENOENT" && error.path === "git") return null;
       throw error;
     });
@@ -234,12 +304,12 @@ export function openTuiService(config, {
       branch(directory, local) {
         const path = locate(directory, local);
         if (!path) return null;
-        return branches.find(tree => inside(tree.directory, path))?.branch ?? null;
+        return branches.find((tree) => inside(tree.directory, path))?.branch ?? null;
       },
       includes(row, local) {
-        return [row.workspace, row.worktree_path].some(path => {
+        return [row.workspace, row.worktree_path].some((path) => {
           const directory = locate(path, local);
-          return directory && roots.some(root => inside(root, directory));
+          return directory && roots.some((root) => inside(root, directory));
         });
       },
     };
@@ -253,7 +323,9 @@ export function openTuiService(config, {
   }
 
   function bindingRows(db = database, onlyBound = false) {
-    return db.prepare(`
+    return db
+      .prepare(
+        `
       SELECT binding.*, coalesce(binding.workspace, draft.workspace, (
         SELECT workspace FROM tasks WHERE owner = binding.owner AND session_name = binding.session_name
         ORDER BY rowid DESC LIMIT 1
@@ -261,7 +333,9 @@ export function openTuiService(config, {
       FROM bindings AS binding LEFT JOIN tasks AS draft ON draft.id = binding.pending_task_id AND draft.owner = binding.owner
       ${onlyBound ? "WHERE binding.thread_id IS NOT NULL" : ""}
       ORDER BY owner, session_name
-    `).all();
+    `,
+      )
+      .all();
   }
 
   function slots(scope, { db = database, includeDetails = false, local = false, discovered = [] } = {}) {
@@ -270,11 +344,19 @@ export function openTuiService(config, {
     const add = (owner, sessionName, binding, directory) => {
       const ids = JSON.stringify(binding?.thread_id ? [binding.thread_id] : []);
       const reasons = busyReasons(db, owner, sessionName, ids);
-      result.push({ owner, session_name: sessionName, binding, workspace: directory,
-        thread_id: binding?.thread_id ?? null, execution_mode: binding?.execution_mode ?? config.defaultMode,
-        cli_model: binding?.cli_model ?? null, cli_effort: binding?.cli_effort ?? null,
-        busy: reasons.length > 0, busy_reasons: reasons,
-        ...(includeDetails && { branch: scope.branch(directory, local) ?? binding?.worktree_branch }) });
+      result.push({
+        owner,
+        session_name: sessionName,
+        binding,
+        workspace: directory,
+        thread_id: binding?.thread_id ?? null,
+        execution_mode: binding?.execution_mode ?? config.defaultMode,
+        cli_model: binding?.cli_model ?? null,
+        cli_effort: binding?.cli_effort ?? null,
+        busy: reasons.length > 0,
+        busy_reasons: reasons,
+        ...(includeDetails && { branch: scope.branch(directory, local) ?? binding?.worktree_branch }),
+      });
     };
     for (const { known_workspace: directory, ...binding } of bindingRows(db)) {
       seen.add(JSON.stringify([binding.owner, binding.session_name]));
@@ -292,10 +374,14 @@ export function openTuiService(config, {
     for (const { owner, workspace } of discovered) {
       if (!seen.has(JSON.stringify([owner, defaultSession]))) add(owner, defaultSession, null, workspace);
     }
-    const owners = [...new Set(result.map(row => row.owner))];
+    const owners = [...new Set(result.map((row) => row.owner))];
     for (const row of result) {
       let length = 8;
-      while (length < row.owner.length && owners.some(owner => owner !== row.owner && owner.startsWith(row.owner.slice(0, length)))) length++;
+      while (
+        length < row.owner.length &&
+        owners.some((owner) => owner !== row.owner && owner.startsWith(row.owner.slice(0, length)))
+      )
+        length++;
       row.owner_short = row.owner.slice(0, length);
     }
     return result;
@@ -306,28 +392,50 @@ export function openTuiService(config, {
       SELECT ${taskColumns}${includeDetails ? ", tool_results_json" : ""}
       FROM tasks WHERE owner = ? AND session_name = ? ORDER BY rowid DESC LIMIT 3
     `);
-    return slots(scope, { db, includeDetails, local, discovered }).map(row => ({ ...row,
-      recent_tasks: recent.all(row.owner, row.session_name).map(task => taskSummary(stateRoot, task, findReport)),
+    return slots(scope, { db, includeDetails, local, discovered }).map((row) => ({
+      ...row,
+      recent_tasks: recent.all(row.owner, row.session_name).map((task) => taskSummary(stateRoot, task, findReport)),
     }));
   }
 
   function withSessionNames(rows) {
-    return rows.map(row => {
+    return rows.map((row) => {
       const antigravity = conversations.get(row.owner.toLowerCase());
-      return { ...row, ...(antigravity && { antigravity }), name: threadNames.get(row.thread_id) ||
-        row.recent_tasks.find(task => task.summary)?.summary || basename(row.workspace ?? config.workspace) };
+      return {
+        ...row,
+        ...(antigravity && { antigravity }),
+        name:
+          threadNames.get(row.thread_id) ||
+          row.recent_tasks.find((task) => task.summary)?.summary ||
+          basename(row.workspace ?? config.workspace),
+      };
     });
   }
 
-  async function sessions({ includeDetails = false, includeAntigravity = false, includeNew = false, refreshScope = true } = {}) {
+  async function sessions({
+    includeDetails = false,
+    includeAntigravity = false,
+    includeNew = false,
+    refreshScope = true,
+  } = {}) {
     const [scope, latestConversations] = await Promise.all([
       refreshScope || !cachedScope ? workspaceScope() : cachedScope,
       includeAntigravity || includeNew ? readConversations(config.workspace) : conversations,
     ]);
     const discovered = includeNew ? agydexConversations(conversationIndex, latestConversations, scope) : [];
     const rows = sessionRows(scope, { includeDetails, discovered });
-    const ids = [...new Set(rows.map(row => row.thread_id).filter(Boolean))];
-    threadNames = new Map(await Promise.all(ids.map(async id => [id, await readThread(id).then(thread => thread.title, () => "")])));
+    const ids = [...new Set(rows.map((row) => row.thread_id).filter(Boolean))];
+    threadNames = new Map(
+      await Promise.all(
+        ids.map(async (id) => [
+          id,
+          await readThread(id).then(
+            (thread) => thread.title,
+            () => "",
+          ),
+        ]),
+      ),
+    );
     conversations = latestConversations;
     return withSessionNames(rows);
   }
@@ -355,20 +463,25 @@ export function openTuiService(config, {
 
   async function selectSlot(owner, sessionName, { allowNew = false } = {}) {
     const rows = slots(await workspaceScope());
-    const owners = [...new Set(rows.map(row => row.owner))];
-    const matches = owners.includes(owner) ? [owner] : owners.filter(id => !owner || id.startsWith(owner));
+    const owners = [...new Set(rows.map((row) => row.owner))];
+    const matches = owners.includes(owner) ? [owner] : owners.filter((id) => !owner || id.startsWith(owner));
     if (matches.length === 1) {
-      const slot = rows.find(row => row.owner === matches[0] && row.session_name === sessionName);
+      const slot = rows.find((row) => row.owner === matches[0] && row.session_name === sessionName);
       if (slot) return slot;
     }
     // A known full conversation UUID can also bind an empty slot with no task history.
     const id = matches.length === 1 ? matches[0] : owner;
-    if (allowNew && matches.length <= 1 && id &&
-        (matches.length === 1 || /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) &&
-        !getBinding(database, id, sessionName)) {
+    if (
+      allowNew &&
+      matches.length <= 1 &&
+      id &&
+      (matches.length === 1 || /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) &&
+      !getBinding(database, id, sessionName)
+    ) {
       return { owner: id, session_name: sessionName, binding: null };
     }
-    if (matches.length > 1) throw new Error("有多个 Antigravity 对话匹配，请用 --owner 指定会话列表中的短码或完整 ID。");
+    if (matches.length > 1)
+      throw new Error("有多个 Antigravity 对话匹配，请用 --owner 指定会话列表中的短码或完整 ID。");
     throw new Error("在当前工作区找不到这个会话。请先运行 sessions 确认会话名和短码。");
   }
 
@@ -380,7 +493,8 @@ export function openTuiService(config, {
     const { directory } = await readThread(binding.thread_id);
     const scope = await workspaceScope();
     if (!scope.includes({ workspace: directory })) throw new Error("目标 Codex 会话不在当前工作区或关联工作树下。");
-    const catalogReader = directory === config.workspace ? reader : new core.CodexReader(config.codex, { cwd: directory });
+    const catalogReader =
+      directory === config.workspace ? reader : new core.CodexReader(config.codex, { cwd: directory });
     try {
       return await operation(catalogReader, directory);
     } catch (error) {
@@ -399,8 +513,14 @@ export function openTuiService(config, {
       const row = getBinding(database, owner, sessionName);
       return row ? { ...row } : null;
     };
-    const checkIdle = () => assertIdle(database, owner, sessionName, threadIds, action === "model"
-      ? "请等会话空闲后再切换模型。" : "会话暂时无法变更。");
+    const checkIdle = () =>
+      assertIdle(
+        database,
+        owner,
+        sessionName,
+        threadIds,
+        action === "model" ? "请等会话空闲后再切换模型。" : "会话暂时无法变更。",
+      );
     if (!isDeepStrictEqual(current(), binding)) throw new Error(changed);
     checkIdle();
     if (action !== "bind" && !threadId) throw new Error("这个会话还没有绑定 Codex 会话。");
@@ -409,10 +529,12 @@ export function openTuiService(config, {
     if (action === "bind") {
       thread = await readThread(threadId);
       const scope = await workspaceScope();
-      if (!scope.includes({ workspace: thread.directory })) throw new Error("目标 Codex 会话不在当前工作区或关联工作树下。");
+      if (!scope.includes({ workspace: thread.directory }))
+        throw new Error("目标 Codex 会话不在当前工作区或关联工作树下。");
       worktree = await inspectWorktree(thread.directory);
       const previous = bindingWorktree(binding);
-      if (worktree && previous && sameWorkspace(worktree.path, previous.path)) worktree.base_commit = previous.base_commit;
+      if (worktree && previous && sameWorkspace(worktree.path, previous.path))
+        worktree.base_commit = previous.base_commit;
     }
     if (action === "model") {
       model = value.model?.trim();
@@ -420,7 +542,8 @@ export function openTuiService(config, {
       if (model === "" || effort === "" || (effort && !model)) throw new Error("请选择模型后再指定推理强度。");
       if (model) {
         model = await withSessionCatalog(slot, (catalogReader, directory) =>
-          validateModelOverrides(catalogReader, directory, { model, effort }));
+          validateModelOverrides(catalogReader, directory, { model, effort }),
+        );
       }
     }
     return transaction(database, () => {
@@ -429,24 +552,51 @@ export function openTuiService(config, {
       }
       checkIdle();
       if (action === "bind") {
-        saveBinding(database, owner, sessionName, threadId, null, thread.directory, worktree, binding?.execution_mode ?? config.defaultMode);
+        saveBinding(
+          database,
+          owner,
+          sessionName,
+          threadId,
+          null,
+          thread.directory,
+          worktree,
+          binding?.execution_mode ?? config.defaultMode,
+        );
       } else if (action === "unbind") {
         database.prepare("DELETE FROM bindings WHERE owner = ? AND session_name = ?").run(owner, sessionName);
       } else if (action === "model") {
         saveBindingCliSettings(database, owner, sessionName, threadId, model, effort);
       } else {
-        database.prepare("UPDATE bindings SET execution_mode = ? WHERE owner = ? AND session_name = ?").run(value, owner, sessionName);
+        database
+          .prepare("UPDATE bindings SET execution_mode = ? WHERE owner = ? AND session_name = ?")
+          .run(value, owner, sessionName);
       }
       const result = current();
-      const messages = { bind: "已绑定 Codex 会话。", unbind: "已解绑。", mode: `已切换为 ${value === "cli" ? "CLI" : "App"} 模式。`,
-        model: model ? "CLI 模型设置已保存。" : "已恢复为跟随 Codex 默认。" };
-      return { owner, session_name: sessionName, thread_id: result?.thread_id ?? null,
-        execution_mode: result?.execution_mode ?? null, message: messages[action],
-        ...(action === "model" && { cli_model: result.cli_model, cli_effort: result.cli_effort,
-          ...(result.execution_mode === "app" && { note: "仅 CLI 生效。" }) }),
-        ...(action === "mode" && value === "cli" && {
-          note: result.cli_model || result.cli_effort ? "使用已保存的 CLI 模型设置派单时，会话被占用则需等待空闲。" : cliFallbackNote,
-        }) };
+      const messages = {
+        bind: "已绑定 Codex 会话。",
+        unbind: "已解绑。",
+        mode: `已切换为 ${value === "cli" ? "CLI" : "App"} 模式。`,
+        model: model ? "CLI 模型设置已保存。" : "已恢复为跟随 Codex 默认。",
+      };
+      return {
+        owner,
+        session_name: sessionName,
+        thread_id: result?.thread_id ?? null,
+        execution_mode: result?.execution_mode ?? null,
+        message: messages[action],
+        ...(action === "model" && {
+          cli_model: result.cli_model,
+          cli_effort: result.cli_effort,
+          ...(result.execution_mode === "app" && { note: "仅 CLI 生效。" }),
+        }),
+        ...(action === "mode" &&
+          value === "cli" && {
+            note:
+              result.cli_model || result.cli_effort
+                ? "使用已保存的 CLI 模型设置派单时，会话被占用则需等待空闲。"
+                : cliFallbackNote,
+          }),
+      };
     });
   }
 
@@ -476,14 +626,22 @@ export function openTuiService(config, {
 
     let rows;
     if (view !== "home") {
-      const previousTasks = view === "sessions" ? previousRows.flatMap(row => row.recent_tasks) : previousRows;
+      const previousTasks = view === "sessions" ? previousRows.flatMap((row) => row.recent_tasks) : previousRows;
       // Report exports live on disk. Retain paths checked by a full refresh.
-      const reports = new Map(previousTasks.map(task => [task.id, task.report_file]));
-      const options = { db: pollDb, includeDetails: true, local: true, findReport: (_, task) => reports.get(task.id) ?? null };
+      const reports = new Map(previousTasks.map((task) => [task.id, task.report_file]));
+      const options = {
+        db: pollDb,
+        includeDetails: true,
+        local: true,
+        findReport: (_, task) => reports.get(task.id) ?? null,
+      };
       rows = view === "sessions" ? withSessionNames(sessionRows(scope, options)) : taskRows(scope, taskLimit, options);
     }
-    const boundCount = view === "sessions" ? rows.filter(row => row.thread_id).length :
-      bindingRows(pollDb, true).filter(row => scope.includes({ ...row, workspace: row.known_workspace }, true)).length;
+    const boundCount =
+      view === "sessions"
+        ? rows.filter((row) => row.thread_id).length
+        : bindingRows(pollDb, true).filter((row) => scope.includes({ ...row, workspace: row.known_workspace }, true))
+            .length;
     lastPoll = { version, scope, view };
     return { boundCount, rows };
   }
@@ -498,12 +656,17 @@ export function openTuiService(config, {
 
   async function resume(id) {
     const { id: taskId } = await scopedTask(id);
-    const readPending = () => database.prepare(`
+    const readPending = () =>
+      database
+        .prepare(
+          `
       SELECT task.* FROM tasks AS task JOIN bindings AS binding
         ON binding.owner = task.owner AND binding.session_name = task.session_name AND binding.pending_task_id = task.id
       WHERE task.id = ? AND task.state = 'awaiting_send' AND task.execution_mode = 'app'
         AND task.thread_id IS NULL AND task.writer_pid IS NULL AND binding.thread_id IS NULL
-    `).get(taskId);
+    `,
+        )
+        .get(taskId);
     const task = readPending();
     if (!task) throw new Error("只能重开仍在等待发送的 App 草稿。");
     await refreshTask(database, reader, task, new Set());
@@ -517,24 +680,41 @@ export function openTuiService(config, {
     if (!readPending()) throw new Error("草稿状态已变更。请查看原任务。");
     let state = "awaiting_send";
     let message = draftNote;
-    try { await openDesktop(uri); }
-    catch (error) {
-      if (error.code !== "APP_OPEN_UNCONFIRMED") throw new Error(`无法打开 Codex App。 ${error.message}`, { cause: error });
+    try {
+      await openDesktop(uri);
+    } catch (error) {
+      if (error.code !== "APP_OPEN_UNCONFIRMED")
+        throw new Error(`无法打开 Codex App。 ${error.message}`, { cause: error });
       state = "dispatch_unknown";
       message = "无法确认草稿窗口已打开。请检查 Codex App，并仅在一个窗口点发送。";
     }
-    const update = database.prepare(`
+    const update = database
+      .prepare(
+        `
       UPDATE tasks SET state = ?, detail = ? WHERE id = ? AND state = 'awaiting_send' AND thread_id IS NULL
         AND writer_pid IS NULL AND EXISTS (SELECT 1 FROM bindings WHERE owner = tasks.owner
         AND session_name = tasks.session_name AND pending_task_id = tasks.id AND thread_id IS NULL)
-    `).run(state, message, task.id);
+    `,
+      )
+      .run(state, message, task.id);
     if (!update.changes) message += " 原任务状态已变更，请刷新任务列表。";
-    return { task_id: task.id, state: database.prepare("SELECT state FROM tasks WHERE id = ?").get(task.id)?.state,
-      ...spec, message };
+    return {
+      task_id: task.id,
+      state: database.prepare("SELECT state FROM tasks WHERE id = ?").get(task.id)?.state,
+      ...spec,
+      message,
+    };
   }
 
   return {
-    sessions, selectSlot, changeBinding, checkSessionArchive, tasks, resume, poll, refreshAntigravity,
+    sessions,
+    selectSlot,
+    changeBinding,
+    checkSessionArchive,
+    tasks,
+    resume,
+    poll,
+    refreshAntigravity,
     async dismiss(id) {
       const task = await scopedTask(id);
       if (task.state === "awaiting_send" && hasStagedAttachments(task)) {
@@ -542,44 +722,58 @@ export function openTuiService(config, {
       }
       dismissTask(database, task.owner, task.id, { preserveWriter: true });
       const { state } = database.prepare("SELECT state FROM tasks WHERE id = ?").get(task.id);
-      const message = state === "cancelled" ? "已放弃草稿，请在 Codex App 中关闭预填窗口。" :
-        state === "dismissed" ? dismissNote : "任务已结束，可查看已有记录。";
+      const message =
+        state === "cancelled"
+          ? "已放弃草稿，请在 Codex App 中关闭预填窗口。"
+          : state === "dismissed"
+            ? dismissNote
+            : "任务已结束，可查看已有记录。";
       return { task_id: task.id, state, message };
     },
     async replies(value, limit = 3) {
       const threadId = parseThread(value);
       const scope = await workspaceScope();
       const thread = await readThread(threadId);
-      if (!scope.includes({ workspace: thread.directory })) throw new Error("这个 Codex 会话不在当前工作区或关联工作树下。");
+      if (!scope.includes({ workspace: thread.directory }))
+        throw new Error("这个 Codex 会话不在当前工作区或关联工作树下。");
       const replies = await recentReplies(reader, threadId, limit, new AbortController().signal);
-      return { thread_id: threadId, replies: replies.map(reply => ({ ...reply, reply: compact(reply.reply, 400) })) };
+      return { thread_id: threadId, replies: replies.map((reply) => ({ ...reply, reply: compact(reply.reply, 400) })) };
     },
     async threadDirectories() {
       const scope = await workspaceScope();
-      return scope.roots.filter(path => statSync(path, { throwIfNoEntry: false })?.isDirectory());
+      return scope.roots.filter((path) => statSync(path, { throwIfNoEntry: false })?.isDirectory());
     },
     async threads({ directory = config.workspace, limit = 20, cursor, query = "", refreshScope = true } = {}) {
       const scope = refreshScope || !cachedScope ? await workspaceScope() : cachedScope;
       if (!scope.includes({ workspace: directory })) throw new Error("只能浏览当前工作区及关联工作树。");
       const page = await listCodexThreads(reader, workspacePath(directory), { cursor, limit });
       const filter = query.toLowerCase();
-      return { ...page, threads: page.threads.filter(row => `${row.name ?? ""} ${row.thread_id}`.toLowerCase().includes(filter)) };
+      return {
+        ...page,
+        threads: page.threads.filter((row) => `${row.name ?? ""} ${row.thread_id}`.toLowerCase().includes(filter)),
+      };
     },
     models: ({ cursor, limit = 30 } = {}) => listCodexModels(reader, config.workspace, { cursor, limit }),
     sessionModels: (slot, { cursor, limit = 30 } = {}) =>
-      withSessionCatalog(slot, (catalogReader, directory) => listCodexModels(catalogReader, directory, { cursor, limit })),
+      withSessionCatalog(slot, (catalogReader, directory) =>
+        listCodexModels(catalogReader, directory, { cursor, limit }),
+      ),
     sessionModel: (slot, model) =>
       withSessionCatalog(slot, (catalogReader, directory) => readCodexModel(catalogReader, directory, model)),
     async worktrees({ includeDetails = false } = {}) {
       const scope = await workspaceScope();
-      const bindings = bindingRows().filter(row => scope.includes({ ...row, workspace: row.known_workspace }))
-        .map(row => ({ ...row, workspace: row.known_workspace, worktree: bindingWorktree(row) }));
-      return worktreeOverview(config.workspace, bindings, () => worktreeOccupancy(database),
-        { includeAll: true, includeOccupants: includeDetails });
+      const bindings = bindingRows()
+        .filter((row) => scope.includes({ ...row, workspace: row.known_workspace }))
+        .map((row) => ({ ...row, workspace: row.known_workspace, worktree: bindingWorktree(row) }));
+      return worktreeOverview(config.workspace, bindings, () => worktreeOccupancy(database), {
+        includeAll: true,
+        includeOccupants: includeDetails,
+      });
     },
     async worktreePrunePlan() {
       const plan = await planMissingWorktreePrune(config.workspace);
-      if (plan.records.length) assertMissingWorktreePruneIdle(config.workspace, plan.records, worktreeOccupancy(database));
+      if (plan.records.length)
+        assertMissingWorktreePruneIdle(config.workspace, plan.records, worktreeOccupancy(database));
       return plan;
     },
     async pruneWorktrees(confirmed) {
@@ -594,8 +788,9 @@ export function openTuiService(config, {
     },
     stopReading: () => reader.close(),
     async close() {
-      try { await reader.close(); }
-      finally {
+      try {
+        await reader.close();
+      } finally {
         pollDb?.close();
         database.close();
       }

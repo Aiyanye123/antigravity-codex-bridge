@@ -3,52 +3,52 @@ import { clipLine, textWidth, wrapLine } from "./tui-terminal.mjs";
 import { reportGlowMs } from "./tui-monitor.mjs";
 
 export const monitorPhrases = {
-  "调度星图": "Dispatch map",
+  调度星图: "Dispatch map",
   "1 个对话": "1 Chat",
   "{0} 个对话": "{0} Chats",
   "1 个会话": "1 Session",
   "{0} 个会话": "{0} Sessions",
   "{0} 运行中 · {1} 待确认": "{0} Running · {1} Pending",
-  "当前工作区暂无会话": "No sessions in this workspace",
-  "会话详情": "Session Details",
-  "实时动态": "Live activity",
-  "暂无新动态": "No recent events",
-  "选择会话查看进度": "Select a session to see progress",
-  "本地实时": "Local live",
-  "演示回放": "Demo playback",
-  "返回实时": "Back to live",
-  "暂停动画": "Pause animation",
-  "继续动画": "Resume animation",
-  "动画已暂停": "Animation paused",
-  "刷新监控": "Refresh monitor",
-  "未命名会话": "Unnamed session",
+  当前工作区暂无会话: "No sessions in this workspace",
+  会话详情: "Session Details",
+  实时动态: "Live activity",
+  暂无新动态: "No recent events",
+  选择会话查看进度: "Select a session to see progress",
+  本地实时: "Local live",
+  演示回放: "Demo playback",
+  返回实时: "Back to live",
+  暂停动画: "Pause animation",
+  继续动画: "Resume animation",
+  动画已暂停: "Animation paused",
+  刷新监控: "Refresh monitor",
+  未命名会话: "Unnamed session",
   "工作目录 {0}": "Directory {0}",
   "分支 {0}": "Branch {0}",
   "会话 {0}": "Session {0}",
-  "实时操作": "Live operations",
-  "执行计划": "Execution plan",
+  实时操作: "Live operations",
+  执行计划: "Execution plan",
   "步骤 {0}/{1}": "Step {0}/{1}",
-  "最近结果": "Latest Result",
+  最近结果: "Latest Result",
   "{0} 条命令 · {1} 个文件": "{0} commands · {1} files",
   "{0} 条命令 · {1} 个已改文件": "{0} commands · {1} changed files",
-  "已收到结果": "Result received",
-  "已派发任务": "Task dispatched",
+  已收到结果: "Result received",
+  已派发任务: "Task dispatched",
   "派发任务至 {0}": "Dispatched task to {0}",
-  "开始执行": "Started execution",
-  "新操作": "New operation",
-  "等待确认": "Awaiting confirmation",
-  "已回报结果": "Result reported",
-  "等待发送草稿": "Waiting to send draft",
-  "等待批准命令": "Waiting for command approval",
-  "等待批准操作": "Waiting for operation approval",
-  "等待批准文件修改": "Waiting for file-change approval",
-  "等待授予权限": "Waiting for permission",
-  "正在派发": "Dispatching",
-  "派发状态待确认": "Dispatch unconfirmed",
-  "等待回答问题": "Waiting for an answer",
-  "文件操作": "File operation",
-  "命令执行": "Command execution",
-  "工具调用": "Tool call",
+  开始执行: "Started execution",
+  新操作: "New operation",
+  等待确认: "Awaiting confirmation",
+  已回报结果: "Result reported",
+  等待发送草稿: "Waiting to send draft",
+  等待批准命令: "Waiting for command approval",
+  等待批准操作: "Waiting for operation approval",
+  等待批准文件修改: "Waiting for file-change approval",
+  等待授予权限: "Waiting for permission",
+  正在派发: "Dispatching",
+  派发状态待确认: "Dispatch unconfirmed",
+  等待回答问题: "Waiting for an answer",
+  文件操作: "File operation",
+  命令执行: "Command execution",
+  工具调用: "Tool call",
   "修改 {0} 个文件": "Changed {0} files",
 };
 
@@ -77,8 +77,22 @@ const eventStyles = {
   report: ["已回报结果", "green", "✓"],
 };
 const spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
-const live = new Set(["dispatching", "dispatch_unknown", "queued", "awaiting_send", "running", "finishing", "waiting_approval", "waiting_user_input"]);
-const timing = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+const live = new Set([
+  "dispatching",
+  "dispatch_unknown",
+  "queued",
+  "awaiting_send",
+  "running",
+  "finishing",
+  "waiting_approval",
+  "waiting_user_input",
+]);
+const timing = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
 const flightMs = 1500;
 const receptionMs = reportGlowMs;
 const connectorWidth = 8;
@@ -88,7 +102,9 @@ const trails = {
 };
 
 function topology(snapshot) {
-  return (snapshot?.managers ?? []).flatMap(manager => (manager.workers ?? []).map(worker => ({ manager, worker })));
+  return (snapshot?.managers ?? []).flatMap((manager) =>
+    (manager.workers ?? []).map((worker) => ({ manager, worker })),
+  );
 }
 
 function milliseconds(value) {
@@ -127,9 +143,13 @@ function operationLabel(operation, t) {
 }
 
 function actionBar(frame, state, { x, y, w }) {
-  const labels = [state.monitor.demo ? "返回实时" : "演示回放", state.monitor.paused ? "继续动画" : "暂停动画", "刷新监控"];
+  const labels = [
+    state.monitor.demo ? "返回实时" : "演示回放",
+    state.monitor.paused ? "继续动画" : "暂停动画",
+    "刷新监控",
+  ];
   const icons = ["▷", "Ⅱ", "↻"];
-  const translated = labels.map(label => state.t(label));
+  const translated = labels.map((label) => state.t(label));
   const required = translated.reduce((width, label) => width + textWidth(label) + 5, 0) - 1;
   let left = x;
   for (const [index, label] of (required <= w ? translated : icons).entries()) {
@@ -185,7 +205,7 @@ function pulse(frame, state, worker, { x, y, width, surface }, recent) {
   let head = "▶";
   if (movingEvent) {
     direction = recent.type === "report" ? -1 : 1;
-    position = Math.min(width - 1, Math.floor(eventAge * width / flightMs));
+    position = Math.min(width - 1, Math.floor((eventAge * width) / flightMs));
     role = direction < 0 ? "green" : "accent";
   } else if (worker.state === "running") {
     position = phase % width;
@@ -213,7 +233,8 @@ function pulse(frame, state, worker, { x, y, width, surface }, recent) {
   if (shades && !paused) {
     for (let trail = 2; trail >= 1; trail--) {
       const offset = position - direction * trail;
-      if (offset >= 0 && offset < width) frame.put(y, x + offset, trail === 1 ? "━" : "·", role, surface, 1, shades[2 - trail]);
+      if (offset >= 0 && offset < width)
+        frame.put(y, x + offset, trail === 1 ? "━" : "·", role, surface, 1, shades[2 - trail]);
     }
   }
   frame.put(y, x + position, head, role, surface, 1, shades?.[2]);
@@ -243,8 +264,8 @@ function workerBubbles(worker, t, reporting) {
   if (operation) bubbles.push([operationLabel(operation, t), "accent"]);
   if (file) bubbles.push([`✎ ${file}`, "green"]);
   if (steps?.length) {
-    const finished = steps.filter(step => step.status === "completed").length;
-    const step = steps.some(item => ["inProgress", "in_progress"].includes(item.status)) ? finished + 1 : finished;
+    const finished = steps.filter((step) => step.status === "completed").length;
+    const step = steps.some((item) => ["inProgress", "in_progress"].includes(item.status)) ? finished + 1 : finished;
     bubbles.push([`◉ ${t("步骤 {0}/{1}", step, steps.length)}`, "muted"]);
   }
   return bubbles;
@@ -265,10 +286,12 @@ function chart(frame, state, area, entries, workerEvents, managerReports) {
     if (group) {
       const reportAge = monitor.now - milliseconds(managerReports.get(manager.id)?.time);
       const received = reportAge >= flightMs && reportAge < receptionMs;
-      const glyph = received && (monitor.frame % 4 < 2) ? "◎" : "◉";
+      const glyph = received && monitor.frame % 4 < 2 ? "◎" : "◉";
       frame.put(at - 1, x + 1, glyph, received ? "green" : "accent", "panel");
       const identity = manager.label?.replace(/^Antigravity · /u, "");
-      const label = ["Antigravity", identity, manager.workspace, received && t("已收到结果")].filter(Boolean).join(" · ");
+      const label = ["Antigravity", identity, manager.workspace, received && t("已收到结果")]
+        .filter(Boolean)
+        .join(" · ");
       const totals = sessionTotals(t, manager.workers.length, manager.runningCount ?? 0, manager.attentionCount ?? 0);
       const totalsWidth = textWidth(totals);
       const showTotals = !received && totalsWidth + 23 <= w;
@@ -282,8 +305,13 @@ function chart(frame, state, area, entries, workerEvents, managerReports) {
     frame.target(at, x, w, ["monitor-row", worker.id], at + stride - 1);
     const recent = workerEvents.get(worker.id);
     const reportAge = monitor.now - milliseconds(recent?.time);
-    const reporting = worker.state === "reported" && recent?.type === "report" && reportAge >= 0 && reportAge < receptionMs;
-    const [status, role, icon] = workerStatus(worker.state === "reported" && !reporting ? { state: "idle" } : worker, t, monitor.frame);
+    const reporting =
+      worker.state === "reported" && recent?.type === "report" && reportAge >= 0 && reportAge < receptionMs;
+    const [status, role, icon] = workerStatus(
+      worker.state === "reported" && !reporting ? { state: "idle" } : worker,
+      t,
+      monitor.frame,
+    );
     const length = Math.min(connectorWidth, Math.max(3, Math.floor(w / 8)));
     frame.put(at, x + 1, last ? "└" : "├", "border", surface, 1);
     pulse(frame, state, worker, { x: x + 2, y: at, width: length, surface }, recent);
@@ -291,7 +319,7 @@ function chart(frame, state, area, entries, workerEvents, managerReports) {
     frame.put(at, start, icon, role, surface, 1);
     const clock = ["running", "finishing"].includes(worker.state) && elapsed(worker.startedAt, monitor.now);
     const statusText = [status, clock].filter(Boolean).join(" · ");
-    const statusWidth = Math.max(3, Math.floor(w * 0.40));
+    const statusWidth = Math.max(3, Math.floor(w * 0.4));
     const shortStatus = clipLine(statusText, statusWidth);
     const stateX = x + w - 1 - textWidth(shortStatus);
     const titleWidth = Math.max(1, stateX - start - 3);
@@ -299,9 +327,18 @@ function chart(frame, state, area, entries, workerEvents, managerReports) {
     const title = workerName(worker, t);
     const bubbles = workerBubbles(worker, t, reporting);
     const badgeWidth = titleWidth >= 10 ? textWidth(mode) + 1 : 0;
-    const bubbleSpace = stride === 1 && bubbles.length && titleWidth >= 24 ? Math.min(reporting ? 34 : 21, Math.floor(titleWidth * 0.58)) : 0;
-    const cellWidth = frame.put(at, start + 2, title, selected ? "strong" : "text", surface,
-      Math.max(1, titleWidth - badgeWidth - bubbleSpace));
+    const bubbleSpace =
+      stride === 1 && bubbles.length && titleWidth >= 24
+        ? Math.min(reporting ? 34 : 21, Math.floor(titleWidth * 0.58))
+        : 0;
+    const cellWidth = frame.put(
+      at,
+      start + 2,
+      title,
+      selected ? "strong" : "text",
+      surface,
+      Math.max(1, titleWidth - badgeWidth - bubbleSpace),
+    );
     if (badgeWidth) frame.put(at, start + 3 + cellWidth, mode, "muted", surface, textWidth(mode));
     if (stateX > start + 2) frame.put(at, stateX, shortStatus, role, surface, statusWidth);
 
@@ -340,15 +377,25 @@ function selectedDetails(worker, t, now) {
       }
     }
     if (progress.commandCount || progress.files?.length) {
-      details.push([t("{0} 条命令 · {1} 个已改文件", progress.commandCount ?? 0, progress.files?.length ?? 0), "muted"]);
+      details.push([
+        t("{0} 条命令 · {1} 个已改文件", progress.commandCount ?? 0, progress.files?.length ?? 0),
+        "muted",
+      ]);
       for (const path of progress.files ?? []) details.push([`✎ ${path}`, "text", true]);
     }
   }
   if (report) {
-    details.push([t("最近结果"), "accent"], [t("{0} 条命令 · {1} 个文件", report.commandCount ?? 0, report.fileCount ?? 0), "green"]);
+    details.push(
+      [t("最近结果"), "accent"],
+      [t("{0} 条命令 · {1} 个文件", report.commandCount ?? 0, report.fileCount ?? 0), "green"],
+    );
     if (report.summary) details.push([report.summary, "text", true]);
     for (const { command, exitCode } of report.commands ?? []) {
-      details.push([`❯ ${command}${exitCode == null ? "" : ` · ${t("退出码 {0}", exitCode)}`}`, exitCode ? "amber" : "muted", true]);
+      details.push([
+        `❯ ${command}${exitCode == null ? "" : ` · ${t("退出码 {0}", exitCode)}`}`,
+        exitCode ? "amber" : "muted",
+        true,
+      ]);
     }
     for (const path of report.files ?? []) details.push([`✎ ${path}`, "muted", true]);
   }
@@ -364,7 +411,9 @@ function drawDetails(frame, state, area, worker) {
   if (h <= 0) return;
   const { t, monitor, focus } = state;
   const details = selectedDetails(worker, t, monitor.now);
-  const lines = details.flatMap(([line, role, wrap]) => (wrap ? wrapLine(line, w) : [line]).map(text => [text, role]));
+  const lines = details.flatMap(([line, role, wrap]) =>
+    (wrap ? wrapLine(line, w) : [line]).map((text) => [text, role]),
+  );
   const needsScroll = lines.length > h && h > 1;
   const capacity = needsScroll ? h - 1 : h;
   const scroll = monitor.detailScroll;
@@ -383,7 +432,10 @@ function drawDetails(frame, state, area, worker) {
 
 function drawEvents(frame, t, { x, y, h, w }, events, entries) {
   if (h <= 0) return;
-  const visible = events.filter(event => Object.hasOwn(eventStyles, event.type)).slice(-h).reverse();
+  const visible = events
+    .filter((event) => Object.hasOwn(eventStyles, event.type))
+    .slice(-h)
+    .reverse();
   if (!visible.length) frame.put(y, x, t("暂无新动态"), "faint", "panel", w);
   const byId = new Map(entries.map(({ worker }) => [worker.id, worker]));
   for (const [index, event] of visible.entries()) {
@@ -392,8 +444,10 @@ function drawEvents(frame, t, { x, y, h, w }, events, entries) {
     const time = Number.isFinite(stamp) ? timing.format(stamp) : "--:--:--";
     const worker = byId.get(event.workerId);
     const name = worker && workerName(worker, t);
-    const text = event.type === "dispatch" && name ? t("派发任务至 {0}", name) :
-      [t(label), name, event.type === "operation" && event.label].filter(Boolean).join(" · ");
+    const text =
+      event.type === "dispatch" && name
+        ? t("派发任务至 {0}", name)
+        : [t(label), name, event.type === "operation" && event.label].filter(Boolean).join(" · ");
     frame.put(y + index, x, time, "faint", "panel", w);
     frame.put(y + index, x + 9, icon, role, "panel", w - 9);
     frame.put(y + index, x + 11, text, "text", "panel", w - 11);
@@ -414,15 +468,19 @@ export function renderMonitor(frame, state, { x, w, h, columns }) {
     if (["dispatch", "report"].includes(event.type)) workerEvents.set(event.workerId, event);
     if (event.type === "report") managerReports.set(event.managerId, event);
   }
-  const selected = entries.find(({ worker }) => worker.id === monitor.workerId) ?? entries[monitor.scroll.index] ?? entries[0];
+  const selected =
+    entries.find(({ worker }) => worker.id === monitor.workerId) ?? entries[monitor.scroll.index] ?? entries[0];
   const wide = columns >= 96 && height >= 9;
   const usable = w - 1;
-  const left = wide ? Math.round(usable * state.splitRatio / 100) : w;
+  const left = wide ? Math.round((usable * state.splitRatio) / 100) : w;
   const divider = x + left;
   const chats = t(managers.length === 1 ? "1 个对话" : "{0} 个对话", managers.length);
-  const totals = sessionTotals(t, entries.length,
+  const totals = sessionTotals(
+    t,
+    entries.length,
     managers.reduce((sum, manager) => sum + (manager.runningCount ?? 0), 0),
-    managers.reduce((sum, manager) => sum + (manager.attentionCount ?? 0), 0));
+    managers.reduce((sum, manager) => sum + (manager.attentionCount ?? 0), 0),
+  );
   const stat = `${chats} · ${totals}`;
   const presence = t(monitor.demo ? "演示回放" : "本地实时");
   const title = `${t("调度星图")} · ${presence}${monitor.paused ? ` · ${t("动画已暂停")}` : ""}`;
@@ -443,7 +501,14 @@ export function renderMonitor(frame, state, { x, w, h, columns }) {
     for (let y = top + 1; y < bottom; y++) frame.put(y, divider, "│", dividerRole, "panel");
     frame.put(Math.floor((top + bottom) / 2), divider, "↔", "accent", state.dragging ? "select" : "panel");
     frame.target(top + 1, divider, 1, ["split"], bottom - 1);
-    const page = chart(frame, state, { x: x + 1, y: listY, w: left - 2, h: bottom - listY - 1 }, entries, workerEvents, managerReports);
+    const page = chart(
+      frame,
+      state,
+      { x: x + 1, y: listY, w: left - 2, h: bottom - listY - 1 },
+      entries,
+      workerEvents,
+      managerReports,
+    );
     drawDetails(frame, state, { x: rightX + 2, y: top + 1, w: right - 4, h: detailHeight - 2 }, selected?.worker);
     drawEvents(frame, t, { x: rightX + 2, y: eventY + 1, w: right - 4, h: eventHeight - 2 }, events, entries);
     return { page, split: { x, divider, usable, top: top + 1, bottom: bottom - 1 } };
@@ -452,11 +517,28 @@ export function renderMonitor(frame, state, { x, w, h, columns }) {
   const available = bottom - 1 - listY;
   const eventHeight = available >= 8 ? 2 : available >= 5 ? 1 : 0;
   const detailHeight = Math.min(7, Math.max(0, Math.floor((available - eventHeight - 2) * 0.52)));
-  const listHeight = Math.max(0, available - detailHeight - eventHeight - Number(detailHeight > 0) - Number(eventHeight > 0));
-  const page = chart(frame, state, { x: x + 1, y: listY, w: w - 2, h: listHeight }, entries, workerEvents, managerReports);
+  const listHeight = Math.max(
+    0,
+    available - detailHeight - eventHeight - Number(detailHeight > 0) - Number(eventHeight > 0),
+  );
+  const page = chart(
+    frame,
+    state,
+    { x: x + 1, y: listY, w: w - 2, h: listHeight },
+    entries,
+    workerEvents,
+    managerReports,
+  );
   if (detailHeight > 0) {
     const detailY = listY + listHeight;
-    frame.put(detailY, x + 2, `─ ${t("会话详情")} `, focus.area === "monitor-detail" ? "accent" : "border", "panel", w - 4);
+    frame.put(
+      detailY,
+      x + 2,
+      `─ ${t("会话详情")} `,
+      focus.area === "monitor-detail" ? "accent" : "border",
+      "panel",
+      w - 4,
+    );
     drawDetails(frame, state, { x: x + 2, y: detailY + 1, w: w - 4, h: detailHeight }, selected?.worker);
   }
   if (eventHeight > 0) {

@@ -14,7 +14,7 @@ const requestTypes = new Map([
 ]);
 const toolTypes = new Set(["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall"]);
 const decisions = ["accept", "decline", "cancel"];
-const textInput = text => [{ type: "text", text, text_elements: [] }];
+const textInput = (text) => [{ type: "text", text, text_elements: [] }];
 
 function tokenCounts(counts) {
   if (!counts) return null;
@@ -31,13 +31,15 @@ function tokenCounts(counts) {
 function withTimeout(promise, ms, message) {
   let timer;
   const timeout = new Promise((resolve, reject) => {
-    timer = setTimeout(() => message ? reject(new Error(message)) : resolve(), ms);
+    timer = setTimeout(() => (message ? reject(new Error(message)) : resolve()), ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 export function threadHasActiveWriter(error) {
-  return error.method === "thread/resume" && error.code === -32600 && /already has an active writer/i.test(error.message);
+  return (
+    error.method === "thread/resume" && error.code === -32600 && /already has an active writer/i.test(error.message)
+  );
 }
 
 class CodexRpcError extends Error {
@@ -73,18 +75,24 @@ export class DirectRun {
     const child = spawn(codex, args, { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     this.child = child;
     this.lifecycle = childLifecycle(child);
-    this.done = new Promise(resolve => { this.resolveDone = resolve; });
-    void this.lifecycle.closed.then(result => {
-      this.disconnect(result?.error ?? new Error(`The Codex execution connection closed (${result?.code ?? result?.signal ?? "exit unconfirmed"}).`));
+    this.done = new Promise((resolve) => {
+      this.resolveDone = resolve;
     });
-    child.once("error", error => this.disconnect(error));
-    child.stdin.on("error", error => this.disconnect(error));
-    child.stderr.setEncoding("utf8").on("data", chunk => {
+    void this.lifecycle.closed.then((result) => {
+      this.disconnect(
+        result?.error ??
+          new Error(`The Codex execution connection closed (${result?.code ?? result?.signal ?? "exit unconfirmed"}).`),
+      );
+    });
+    child.once("error", (error) => this.disconnect(error));
+    child.stdin.on("error", (error) => this.disconnect(error));
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
       this.stderr = (this.stderr + chunk).slice(-500);
     });
-    createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", line => {
-      try { this.receive(JSON.parse(line)); }
-      catch (error) {
+    createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
+      try {
+        this.receive(JSON.parse(line));
+      } catch (error) {
         this.disconnect(error);
         void this.close();
       }
@@ -126,10 +134,23 @@ export class DirectRun {
       this.send({ id, method, params });
       if (method === "turn/start") this.turnRequested = true;
     });
-    return withTimeout(response, 15000, `Codex did not respond to ${method} in time.`).finally(() => this.requests.delete(id));
+    return withTimeout(response, 15000, `Codex did not respond to ${method} in time.`).finally(() =>
+      this.requests.delete(id),
+    );
   }
 
-  async start({ threadId, taskId, message, sandbox, approvalPolicy, model, effort, imagePaths, checkResumedModel, onThread }) {
+  async start({
+    threadId,
+    taskId,
+    message,
+    sandbox,
+    approvalPolicy,
+    model,
+    effort,
+    imagePaths,
+    checkResumedModel,
+    onThread,
+  }) {
     this.imagePaths = imagePaths;
     await this.request("initialize", {
       clientInfo: { name: "agy_codex_bridge_direct", version: "0.1.0" },
@@ -141,15 +162,20 @@ export class DirectRun {
       ? await this.request("thread/resume", { threadId, excludeTurns: true, ...config })
       : await this.request("thread/start", { cwd: this.cwd, ...config });
     this.threadId = response?.thread?.id;
-    if (!this.threadId || (threadId && this.threadId !== threadId)) throw new Error("Codex returned an invalid thread for execution.");
+    if (!this.threadId || (threadId && this.threadId !== threadId))
+      throw new Error("Codex returned an invalid thread for execution.");
     const turnModel = checkResumedModel ? await checkResumedModel(response) : model;
     if (this.stopping) throw new Error("The bridge is shutting down. The Codex turn was not submitted.");
     onThread(this.threadId);
     const started = await this.request("turn/start", {
-      threadId: this.threadId, model: turnModel, effort, clientUserMessageId: taskId,
-      input: [...textInput(message), ...imagePaths.map(path => ({ type: "localImage", path }))],
+      threadId: this.threadId,
+      model: turnModel,
+      effort,
+      clientUserMessageId: taskId,
+      input: [...textInput(message), ...imagePaths.map((path) => ({ type: "localImage", path }))],
     });
-    if (!started?.turn?.id || (this.turnId && this.turnId !== started.turn.id)) throw new Error("Codex returned an invalid turn for execution.");
+    if (!started?.turn?.id || (this.turnId && this.turnId !== started.turn.id))
+      throw new Error("Codex returned an invalid turn for execution.");
     this.turnId = started.turn.id;
     this.progressUpdatedAt ??= new Date().toISOString();
     return { turnId: this.turnId, turnModel };
@@ -225,25 +251,36 @@ export class DirectRun {
         this.plan = {
           explanation: visibleExplanation ? excerpt(visibleExplanation, 240) : null,
           steps: steps.map(({ step, status }) => ({ step: excerpt(step, 120), status })),
-          truncated: (visibleExplanation?.length ?? 0) > 240 || steps.length < plan.length || steps.some(({ step }) => step.length > 120),
+          truncated:
+            (visibleExplanation?.length ?? 0) > 240 ||
+            steps.length < plan.length ||
+            steps.some(({ step }) => step.length > 120),
         };
         break;
       }
       case "thread/tokenUsage/updated": {
         if (!params.tokenUsage) return;
         const { total, last, modelContextWindow } = params.tokenUsage;
-        this.tokenUsage = { total: tokenCounts(total), last: tokenCounts(last), model_context_window: modelContextWindow ?? null };
+        this.tokenUsage = {
+          total: tokenCounts(total),
+          last: tokenCounts(last),
+          model_context_window: modelContextWindow ?? null,
+        };
         break;
       }
       case "model/rerouted": {
         const { fromModel, toModel, reason } = params;
         const fields = [fromModel, toModel, reason];
-        if (fields.some(value => typeof value !== "string")) return;
+        if (fields.some((value) => typeof value !== "string")) return;
         if (this.modelReroutes.length === 8) {
           this.modelReroutesTruncated = true;
         } else {
-          this.modelReroutesTruncated ||= fields.some(value => value.length > 100);
-          this.modelReroutes.push({ from_model: excerpt(fromModel, 100), to_model: excerpt(toModel, 100), reason: excerpt(reason, 100) });
+          this.modelReroutesTruncated ||= fields.some((value) => value.length > 100);
+          this.modelReroutes.push({
+            from_model: excerpt(fromModel, 100),
+            to_model: excerpt(toModel, 100),
+            reason: excerpt(reason, 100),
+          });
         }
         break;
       }
@@ -268,25 +305,41 @@ export class DirectRun {
     const operations = [];
     for (const item of this.tools.values()) {
       if (operations.length === 8) break;
-      const summary = item.type === "fileChange" ? `Files changed: ${item.changes?.length ?? 0}`
-        : item.command ?? item.tool ?? null;
+      const summary =
+        item.type === "fileChange"
+          ? `Files changed: ${item.changes?.length ?? 0}`
+          : (item.command ?? item.tool ?? null);
       operations.push({ type: item.type, summary: summary && excerpt(this.withoutAttachmentPaths(summary), 80) });
     }
     return {
-      plan: this.plan, active_operations: operations, active_operations_truncated: this.tools.size > operations.length,
-      token_usage: this.tokenUsage, updated_at: this.progressUpdatedAt, ...this.evidence,
+      plan: this.plan,
+      active_operations: operations,
+      active_operations_truncated: this.tools.size > operations.length,
+      token_usage: this.tokenUsage,
+      updated_at: this.progressUpdatedAt,
+      ...this.evidence,
     };
   }
 
   heartbeatProgress() {
-    const { plan, active_operations, active_operations_truncated, token_usage, changed_files, updated_at } = this.progress;
-    const clean = text => text && this.withoutAttachmentPaths(text);
+    const { plan, active_operations, active_operations_truncated, token_usage, changed_files, updated_at } =
+      this.progress;
+    const clean = (text) => text && this.withoutAttachmentPaths(text);
     return {
-      plan, active_operations, active_operations_truncated, token_usage, updated_at,
+      plan,
+      active_operations,
+      active_operations_truncated,
+      token_usage,
+      updated_at,
       command_count: this.toolEvidence.commandCount,
-      changed_files: { ...changed_files, entries: changed_files.entries.map(({ path, kind, move_path }) => ({
-        path: clean(path), kind, ...(move_path && { move_path: clean(move_path) }),
-      })) },
+      changed_files: {
+        ...changed_files,
+        entries: changed_files.entries.map(({ path, kind, move_path }) => ({
+          path: clean(path),
+          kind,
+          ...(move_path && { move_path: clean(move_path) }),
+        })),
+      },
     };
   }
 
@@ -301,27 +354,39 @@ export class DirectRun {
   addApproval(id, method, params) {
     const type = requestTypes.get(method);
     const choices = params.availableDecisions ?? decisions;
-    const available = type === "user_input" ? ["answer"]
-      : type === "permissions" ? ["accept", "decline"]
-        : decisions.filter(decision => choices.includes(decision));
+    const available =
+      type === "user_input"
+        ? ["answer"]
+        : type === "permissions"
+          ? ["accept", "decline"]
+          : decisions.filter((decision) => choices.includes(decision));
     const changes = this.tools.get(params.itemId)?.changes;
     const summary = {
-      request_id: id, type, method, item_id: params.itemId, directory: params.cwd ?? this.cwd,
-      reason: params.reason ?? null, available_decisions: available,
+      request_id: id,
+      type,
+      method,
+      item_id: params.itemId,
+      directory: params.cwd ?? this.cwd,
+      reason: params.reason ?? null,
+      available_decisions: available,
       ...(type === "command" && {
-        command: params.command ?? null, network: params.networkApprovalContext ?? null,
+        command: params.command ?? null,
+        network: params.networkApprovalContext ?? null,
         additional_permissions: params.additionalPermissions ?? null,
       }),
       ...(type === "file_change" && {
         grant_root: params.grantRoot ?? null,
-        changes: changes?.slice(0, 30).map(({ path, kind, diff }) => ({ path, kind, diff: excerpt(diff ?? "", 800) })) ?? [],
+        changes:
+          changes?.slice(0, 30).map(({ path, kind, diff }) => ({ path, kind, diff: excerpt(diff ?? "", 800) })) ?? [],
         changes_truncated: (changes?.length ?? 0) > 30 || changes?.some(({ diff }) => diff?.length > 800) || false,
       }),
       ...(type === "permissions" && { permissions: params.permissions }),
       ...(type === "user_input" && { questions: params.questions }),
     };
     const request = { summary };
-    request.resolved = new Promise(resolve => { request.resolve = resolve; });
+    request.resolved = new Promise((resolve) => {
+      request.resolve = resolve;
+    });
     this.pending.set(id, request);
     this.onApprovalsChanged(this.approvals);
   }
@@ -332,29 +397,41 @@ export class DirectRun {
 
   async approve(id, decision, answers) {
     const request = this.pending.get(id);
-    if (!request || request.sent) throw new Error("This request is resolved or a response is in flight. Check the task status.");
+    if (!request || request.sent)
+      throw new Error("This request is resolved or a response is in flight. Check the task status.");
     const { type, available_decisions: available, permissions, questions } = request.summary;
     if (!available.includes(decision)) throw new Error("This approval request does not support that decision.");
     let result = { decision };
     if (type === "permissions") {
       result = { permissions: decision === "accept" ? permissions : {}, scope: "turn" };
     } else if (type === "user_input") {
-      const ids = new Set(questions.map(question => question.id));
-      if (!answers || Object.keys(answers).length !== ids.size ||
-        Object.entries(answers).some(([key, values]) => !ids.has(key) || !values.length)) {
+      const ids = new Set(questions.map((question) => question.id));
+      if (
+        !answers ||
+        Object.keys(answers).length !== ids.size ||
+        Object.entries(answers).some(([key, values]) => !ids.has(key) || !values.length)
+      ) {
         throw new Error("Provide an answer for each question, keyed by question ID.");
       }
-      result = { answers: Object.fromEntries(Object.entries(answers).map(([key, values]) => [key, { answers: values }])) };
+      result = {
+        answers: Object.fromEntries(Object.entries(answers).map(([key, values]) => [key, { answers: values }])),
+      };
     }
     this.send({ id, result });
     request.sent = true;
-    const confirmed = await withTimeout(request.resolved, 5000, "The response was sent but Codex has not confirmed it. Check the original task to avoid approving it twice.");
+    const confirmed = await withTimeout(
+      request.resolved,
+      5000,
+      "The response was sent but Codex has not confirmed it. Check the original task to avoid approving it twice.",
+    );
     if (!confirmed) throw new Error("The approval connection closed before Codex confirmed the response.");
   }
 
   steer(text) {
     return this.request("turn/steer", {
-      threadId: this.threadId, expectedTurnId: this.turnId, input: textInput(text),
+      threadId: this.threadId,
+      expectedTurnId: this.turnId,
+      input: textInput(text),
     });
   }
 
@@ -363,7 +440,7 @@ export class DirectRun {
   }
 
   stop() {
-    return this.stopped ??= this.stopTurn();
+    return (this.stopped ??= this.stopTurn());
   }
 
   async stopTurn() {
@@ -382,6 +459,6 @@ export class DirectRun {
 
   close(grace = 1500) {
     this.liveProgress?.close();
-    return this.closing ??= this.lifecycle.stop(grace);
+    return (this.closing ??= this.lifecycle.stop(grace));
   }
 }

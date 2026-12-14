@@ -27,8 +27,11 @@ export function logoCache(redraw, sample = sampleLogoImage) {
       const now = performance.now();
       if (source?.file !== file || now - source.checked >= 250) {
         let info;
-        try { info = statSync(file, { throwIfNoEntry: false }); }
-        catch { /* Treat an inaccessible path like a missing image. */ }
+        try {
+          info = statSync(file, { throwIfNoEntry: false });
+        } catch {
+          /* Treat an inaccessible path like a missing image. */
+        }
         const version = info?.isFile() ? JSON.stringify([info.mtimeMs, info.size, info.ino]) : null;
         if (source?.file !== file || source.version !== version) clear();
         source = { file, version, checked: now };
@@ -51,10 +54,17 @@ export function logoCache(redraw, sample = sampleLogoImage) {
       const controller = new AbortController();
       entry = { controller };
       sizes.set(key, entry);
-      void Promise.resolve().then(() => sample(file, width, height, { signal: controller.signal }))
-        .then(raster => { entry.raster = raster; })
-        .catch(error => { entry.notice = failures[error.code] ?? failures.IMAGE_DECODE; })
-        .finally(() => { if (!controller.signal.aborted) redraw(); });
+      void Promise.resolve()
+        .then(() => sample(file, width, height, { signal: controller.signal }))
+        .then((raster) => {
+          entry.raster = raster;
+        })
+        .catch((error) => {
+          entry.notice = failures[error.code] ?? failures.IMAGE_DECODE;
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) redraw();
+        });
       return logo;
     },
     close: clear,

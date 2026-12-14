@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -13,12 +24,16 @@ const repo = fileURLToPath(new URL("../", import.meta.url));
 const tempRoot = realpathSync.native(tmpdir());
 const isWindows = process.platform === "win32";
 const warning = "--disable-warning=ExperimentalWarning";
-const pwsh = isWindows && execFileSync("pwsh", ["-NoProfile", "-Command", "[Console]::Write((Get-Process -Id $PID).Path)"], { encoding: "utf8" });
+const pwsh =
+  isWindows &&
+  execFileSync("pwsh", ["-NoProfile", "-Command", "[Console]::Write((Get-Process -Id $PID).Path)"], {
+    encoding: "utf8",
+  });
 let scratch, bridge, invocation, bin, env, sourceAgent, codex, queueProbe, serverProbe, mockTty;
 
-const json = file => JSON.parse(readFileSync(file, "utf8"));
+const json = (file) => JSON.parse(readFileSync(file, "utf8"));
 const writeJson = (file, value) => writeFileSync(file, JSON.stringify(value));
-const sha512 = value => createHash("sha512").update(value, "utf8").digest("hex");
+const sha512 = (value) => createHash("sha512").update(value, "utf8").digest("hex");
 const eagerTools = ["bind", "unbind", "submit", "status", "list_tasks", "steer", "interrupt", "approve", "watch"];
 const lazyTools = ["dismiss", "resume_draft", "recent_replies", "list_codex_models", "list_codex_threads"];
 const tools = [...eagerTools, ...lazyTools].sort();
@@ -47,13 +62,23 @@ before(() => {
     writeFileSync(serverProbe, validServer);
   } else {
     writeFileSync(path.join(bin, "agy"), "#!/bin/sh\nprintf '1.5.17\\n'\n", { mode: 0o700 });
-    writeFileSync(codex, "#!/bin/sh\ncase \"$1\" in\nqueue) printf '%s\\n' '--thread --message';;\napp-server) printf '%s\\n' '--listen';;\n*) exit 1;;\nesac\n", { mode: 0o700 });
+    writeFileSync(
+      codex,
+      "#!/bin/sh\ncase \"$1\" in\nqueue) printf '%s\\n' '--thread --message';;\napp-server) printf '%s\\n' '--listen';;\n*) exit 1;;\nesac\n",
+      { mode: 0o700 },
+    );
   }
   const profile = path.join(scratch, "test-profile");
-  env = { ...process.env, USERPROFILE: profile, HOME: profile,
-    PATH: [bin, ...(isWindows ? [path.dirname(pwsh)] : [])].join(path.delimiter) };
+  env = {
+    ...process.env,
+    USERPROFILE: profile,
+    HOME: profile,
+    PATH: [bin, ...(isWindows ? [path.dirname(pwsh)] : [])].join(path.delimiter),
+  };
   mockTty = pathToFileURL(path.join(scratch, "mock-tty.mjs")).href;
-  writeFileSync(fileURLToPath(mockTty), `
+  writeFileSync(
+    fileURLToPath(mockTty),
+    `
     import assert from "node:assert/strict";
     import { PassThrough } from "node:stream";
     const input = new PassThrough();
@@ -71,7 +96,8 @@ before(() => {
       for (const event of ["data", "end", "error", "keypress"]) assert.equal(input.listenerCount(event), 0, event);
       assert.equal(process.listenerCount("SIGINT"), 0);
     });
-  `);
+  `,
+  );
 });
 
 after(() => {
@@ -79,9 +105,15 @@ after(() => {
   assert.equal(path.dirname(realpathSync.native(scratch)), tempRoot);
   assert.ok(path.basename(scratch).startsWith("agy-install-test-"));
   if (isWindows) {
-    execFileSync(pwsh, ["-NoProfile", "-Command",
-      "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:BRIDGE_TEST_DIR,'OnlyErrorDialogs','SendToRecycleBin')"],
-      { env: { ...process.env, BRIDGE_TEST_DIR: scratch } });
+    execFileSync(
+      pwsh,
+      [
+        "-NoProfile",
+        "-Command",
+        "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:BRIDGE_TEST_DIR,'OnlyErrorDialogs','SendToRecycleBin')",
+      ],
+      { env: { ...process.env, BRIDGE_TEST_DIR: scratch } },
+    );
   } else {
     // Keep the fixture together for recycling on the host.
     process.stdout.write(`Installer fixture directory: ${scratch}\n`);
@@ -93,7 +125,12 @@ function install(args, { wrapper = false, cwd = invocation, testEnv = env, error
   const prefix = wrapper ? ["-NoProfile", "-File", path.join(bridge, "Install.ps1")] : [warning];
   if (keys !== undefined) {
     prefix.push("--import", mockTty);
-    testEnv = { ...testEnv, AGY_TEST_KEYS: JSON.stringify(keys), AGY_TEST_LINE_INPUT: String(lineInput), NO_COLOR: "1" };
+    testEnv = {
+      ...testEnv,
+      AGY_TEST_KEYS: JSON.stringify(keys),
+      AGY_TEST_LINE_INPUT: String(lineInput),
+      NO_COLOR: "1",
+    };
   }
   if (!wrapper) prefix.push(path.join(bridge, "install.mjs"));
   const result = spawnSync(command, [...prefix, ...args], { encoding: "utf8", cwd, env: testEnv, timeout: 20000 });
@@ -121,18 +158,18 @@ function modeInstallArgs(dir) {
   return ["--workspace", dir, "--state-directory", path.join(scratch, "mode-test-state")];
 }
 
-test("TTY first install offers App on Enter and switches to CLI with Down", t => {
+test("TTY first install offers App on Enter and switches to CLI with Down", (t) => {
   const app = workspace("interactive-app");
   const appOutput = install(modeInstallArgs(app), { keys: "\r" });
-  assert.match(appOutput, /> 1\. Codex App mode\n  2\. Codex CLI mode/);
-  assert.match(appOutput, /\x1b\[\?25hSelected default mode: Codex App mode\./);
-  assert.doesNotMatch(appOutput, /\x1b\[7m/);
+  assert.ok(appOutput.includes("> 1. Codex App mode\n  2. Codex CLI mode"));
+  assert.ok(appOutput.includes("\x1b[?25hSelected default mode: Codex App mode."));
+  assert.ok(!appOutput.includes("\x1b[7m"));
   assert.equal(json(files(path.join(app, ".agents")).mcp).mcpServers.codex_bridge.args.length, 5);
   t.diagnostic(appOutput.slice(0, appOutput.indexOf("\x1b[2A")).replace("\x1b[?25l", "").trimEnd());
 
   const cli = workspace("interactive-cli");
   const cliOutput = install(modeInstallArgs(cli), { keys: "\x1b[B\r" });
-  assert.match(cliOutput, /  1\. Codex App mode\n> 2\. Codex CLI mode/);
+  assert.ok(cliOutput.includes("  1. Codex App mode\n> 2. Codex CLI mode"));
   assert.match(cliOutput, /Selected default mode: Codex CLI mode\./);
   assert.equal(json(files(path.join(cli, ".agents")).mcp).mcpServers.codex_bridge.args[5], "cli");
 });
@@ -147,17 +184,20 @@ test("TTY reinstall highlights the existing CLI mode and Up can switch to App", 
   assert.match(output, /Selected default mode: Codex CLI mode\./);
   assert.equal(json(mcp).mcpServers.codex_bridge.args[5], "cli");
   const switched = install(args, { keys: "\x1b[A\r" });
-  assert.match(switched, /> 1\. Codex App mode\n  2\. Codex CLI mode \(current\)/);
+  assert.ok(switched.includes("> 1. Codex App mode\n  2. Codex CLI mode (current)"));
   assert.equal(json(mcp).mcpServers.codex_bridge.args.length, 5);
 });
 
 test("TTY Ctrl+C and Esc cancel before any installation writes", () => {
-  for (const [name, keys] of [["ctrl-c", "\x03"], ["escape", "\x1b"]]) {
+  for (const [name, keys] of [
+    ["ctrl-c", "\x03"],
+    ["escape", "\x1b"],
+  ]) {
     const dir = workspace(name);
     const state = path.join(scratch, `${name}-state`);
     const output = install(["--workspace", dir, "--state-directory", state], { keys, error: /Installation cancelled/ });
     assert.match(output, /Choose the default Codex mode/);
-    assert.match(output, /\x1b\[\?25h/);
+    assert.ok(output.includes("\x1b[?25h"));
     assert.doesNotMatch(output, /Selected default mode/);
     assert.deepEqual(readdirSync(dir), []);
     assert.equal(existsSync(state), false);
@@ -180,7 +220,7 @@ test("TTY without raw support accepts numbered line input", () => {
   const dir = workspace("mode-line-input");
   const output = install(modeInstallArgs(dir), { keys: "2\n", lineInput: true });
   assert.match(output, /Enter 1 or 2/);
-  assert.doesNotMatch(output, /\x1b\[/);
+  assert.ok(!output.includes("\x1b["));
   assert.equal(json(files(path.join(dir, ".agents")).mcp).mcpServers.codex_bridge.args[5], "cli");
 });
 
@@ -203,9 +243,12 @@ test("isolated global install uses five arguments and keeps unchanged files and 
   assert.equal(receipts.length, 1);
   assert.match(receipts[0], /^[a-f0-9]{128}\.sha512$/);
   const paths = [agent, mcp, path.join(receiptDir, receipts[0])];
-  const times = paths.map(file => statSync(file).mtimeMs);
+  const times = paths.map((file) => statSync(file).mtimeMs);
   install(["--global"], { testEnv });
-  assert.deepEqual(paths.map(file => statSync(file).mtimeMs), times);
+  assert.deepEqual(
+    paths.map((file) => statSync(file).mtimeMs),
+    times,
+  );
   assert.equal(existsSync(path.join(state, "bridge.sqlite")), false);
 });
 
@@ -228,11 +271,18 @@ test("legacy configuration and SHA-512 fingerprint support App and CLI mode swit
   const receipt = path.join(receipts, sha512(pathKey) + ".sha512");
   writeFileSync(receipt, sha512(oldAgent));
   const thirdParty = { command: "unrelated-tool", args: ["--example"], env: { TEST: "untouched" } };
-  writeJson(mcp, { mcpServers: { other: thirdParty, codex_bridge: {
-    command: isWindows ? "C:\\old\\node.exe" : "/old/node",
-    args: [warning, path.join(bridge, "mcp.cjs"), dir, path.join(state, "bridge.sqlite"), codex, "direct"],
-    timeoutSeconds: 45, disabled: true, tools: { search_workspace: {} },
-  } } });
+  writeJson(mcp, {
+    mcpServers: {
+      other: thirdParty,
+      codex_bridge: {
+        command: isWindows ? "C:\\old\\node.exe" : "/old/node",
+        args: [warning, path.join(bridge, "mcp.cjs"), dir, path.join(state, "bridge.sqlite"), codex, "direct"],
+        timeoutSeconds: 45,
+        disabled: true,
+        tools: { search_workspace: {} },
+      },
+    },
+  });
 
   install(["--workspace", dir, "--default-mode", "cli"]);
   const content = readFileSync(sourceAgent, "utf8");
@@ -259,13 +309,24 @@ test("legacy configuration and SHA-512 fingerprint support App and CLI mode swit
   assert.equal(json(mcp).mcpServers.codex_bridge.args[5], "cli");
 
   const client = new Client({ name: "install-test", version: "1" });
-  await client.connect(new StdioClientTransport({ command: cliEntry.command,
-    args: cliEntry.args.map((arg, index) => index === 3 ? ":memory:" : arg), cwd: dir }));
+  await client.connect(
+    new StdioClientTransport({
+      command: cliEntry.command,
+      args: cliEntry.args.map((arg, index) => (index === 3 ? ":memory:" : arg)),
+      cwd: dir,
+    }),
+  );
   try {
-    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), tools);
-    const status = await client.callTool({ name: "status", arguments: {}, _meta: { "antigravity.google/root_conversation_id": "test" } });
+    assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), tools);
+    const status = await client.callTool({
+      name: "status",
+      arguments: {},
+      _meta: { "antigravity.google/root_conversation_id": "test" },
+    });
     assert.equal(status.structuredContent.execution_mode, "cli");
-  } finally { await client.close(); }
+  } finally {
+    await client.close();
+  }
 });
 
 test("PowerShell wrapper forwards scope, relative state, defaults and failure exit code", { skip: !isWindows }, () => {
@@ -273,10 +334,15 @@ test("PowerShell wrapper forwards scope, relative state, defaults and failure ex
   const target = files(path.join(profile, ".gemini/config"));
   const state = "wrapper-state";
   install(["-Global", "-StateDirectory", state, "-DefaultMode", "cli"], {
-    wrapper: true, testEnv: { ...env, USERPROFILE: profile },
+    wrapper: true,
+    testEnv: { ...env, USERPROFILE: profile },
   });
-  assert.deepEqual(json(target.mcp).mcpServers.codex_bridge.args.slice(2),
-    [".", path.join(invocation, state, "bridge.sqlite"), codex, "cli"]);
+  assert.deepEqual(json(target.mcp).mcpServers.codex_bridge.args.slice(2), [
+    ".",
+    path.join(invocation, state, "bridge.sqlite"),
+    codex,
+    "cli",
+  ]);
 
   const implicit = workspace("wrapper-current-folder");
   copyFileSync(queueProbe, path.join(implicit, "queue"));
@@ -290,7 +356,10 @@ test("PowerShell wrapper forwards scope, relative state, defaults and failure ex
   const args = ["-Workspace", dir, "-StateDirectory", state];
   install(args, { wrapper: true });
   assert.deepEqual(readdirSync(dir), [".agents"]);
-  assert.equal(json(files(path.join(dir, ".agents")).mcp).mcpServers.codex_bridge.args[3], path.join(invocation, state, "bridge.sqlite"));
+  assert.equal(
+    json(files(path.join(dir, ".agents")).mcp).mcpServers.codex_bridge.args[3],
+    path.join(invocation, state, "bridge.sqlite"),
+  );
   install(["-Workspace", path.join(dir, "missing")], { wrapper: true, error: /Workspace must be a directory/ });
 });
 
@@ -332,7 +401,10 @@ test("CLI validates scope and app capabilities and skips relative PATH entries",
   mkdirSync(shims);
   writeFileSync(path.join(shims, "codex.cmd"), "@echo NOT A NATIVE CODEX\r\n");
   linkSync(codex, path.join(shims, "agy.exe"));
-  install(args, { testEnv: { ...env, PATH: [".", "", shims].join(path.delimiter) }, error: /Only a .cmd\/.bat shim for codex/ });
+  install(args, {
+    testEnv: { ...env, PATH: [".", "", shims].join(path.delimiter) },
+    error: /Only a .cmd\/.bat shim for codex/,
+  });
   try {
     writeFileSync(queueProbe, 'console.log("--thread");');
     install(args, { error: /must support --thread and --message/ });

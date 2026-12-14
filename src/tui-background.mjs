@@ -28,12 +28,18 @@ export async function localImagePath(workspace, input) {
 }
 
 function sourceSize(data, type) {
-  if (type === "png" && data.length >= 24 && data.subarray(0, 8).equals(pngMagic) && data.toString("ascii", 12, 16) === "IHDR") {
+  if (
+    type === "png" &&
+    data.length >= 24 &&
+    data.subarray(0, 8).equals(pngMagic) &&
+    data.toString("ascii", 12, 16) === "IHDR"
+  ) {
     return [data.readUInt32BE(16), data.readUInt32BE(20)];
   }
   if (type === "bmp" && data.length >= 26 && data.toString("ascii", 0, 2) === "BM") {
-    return data.readUInt32LE(14) === 12 ? [data.readUInt16LE(18), data.readUInt16LE(20)] :
-      [data.readInt32LE(18), Math.abs(data.readInt32LE(22))];
+    return data.readUInt32LE(14) === 12
+      ? [data.readUInt16LE(18), data.readUInt16LE(20)]
+      : [data.readInt32LE(18), Math.abs(data.readInt32LE(22))];
   }
   if (type === "jpeg" && data[0] === 0xff && data[1] === 0xd8) {
     let i = 2;
@@ -76,7 +82,8 @@ async function checkImage(file, signal) {
 }
 
 // The command is constant. All user data reaches the typed parameters through stdin JSON.
-const powershell = Buffer.from(`
+const powershell = Buffer.from(
+  `
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 $data = [Console]::In.ReadToEnd() | ConvertFrom-Json
@@ -130,7 +137,9 @@ Add-Type -AssemblyName System.Drawing
     } finally { $bitmap.Dispose() }
   } finally { $image.Dispose() }
 } -File $data.file -Width $data.width -Height $data.height -Channels $data.channels
-`, "utf16le").toString("base64");
+`,
+  "utf16le",
+).toString("base64");
 
 const pillow = `import sys
 from PIL import Image
@@ -143,9 +152,18 @@ with Image.open(sys.argv[1]) as image:
 
 function decode(program, args, signal, input) {
   return new Promise((resolve, reject) => {
-    const child = execFile(program, args, {
-      encoding: "buffer", timeout: 5500, maxBuffer: 256 * 1024, windowsHide: true, signal,
-    }, (error, stdout) => error ? reject(error) : resolve(stdout));
+    const child = execFile(
+      program,
+      args,
+      {
+        encoding: "buffer",
+        timeout: 5500,
+        maxBuffer: 256 * 1024,
+        windowsHide: true,
+        signal,
+      },
+      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+    );
     child.stdin.on("error", () => {});
     child.stdin.end(input);
   });
@@ -155,16 +173,59 @@ async function samplePixels(file, width, height, channels, signal) {
   const alpha = channels === 4;
   const pixelFormat = alpha ? "rgba" : "rgb24";
   const scale = `scale=${width}:${height}`;
-  const attempts = process.platform === "win32" ?
-    [["powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", powershell], JSON.stringify({ file, width, height, channels })]] :
-    [
-      ["ffmpeg", ["-loglevel", "error", "-nostdin", "-max_pixels", String(maxPixels), "-protocol_whitelist", "file,pipe",
-        "-i", file, "-frames:v", "1", "-vf", alpha ? `format=rgba,${scale}` : scale,
-        "-f", "rawvideo", "-pix_fmt", pixelFormat, "-threads", "1", "pipe:1"]],
-      ["magick", ["-limit", "area", "24MP", `${file}[0]`, ...(alpha ? ["-alpha", "on"] : []),
-        "-resize", `${width}x${height}!`, ...(!alpha ? ["-alpha", "remove"] : []), "-depth", "8", alpha ? "rgba:-" : "rgb:-"]],
-      ["python3", ["-c", pillow, file, String(width), String(height), alpha ? "RGBA" : "RGB"]],
-    ];
+  const attempts =
+    process.platform === "win32"
+      ? [
+          [
+            "powershell.exe",
+            ["-NoProfile", "-NonInteractive", "-EncodedCommand", powershell],
+            JSON.stringify({ file, width, height, channels }),
+          ],
+        ]
+      : [
+          [
+            "ffmpeg",
+            [
+              "-loglevel",
+              "error",
+              "-nostdin",
+              "-max_pixels",
+              String(maxPixels),
+              "-protocol_whitelist",
+              "file,pipe",
+              "-i",
+              file,
+              "-frames:v",
+              "1",
+              "-vf",
+              alpha ? `format=rgba,${scale}` : scale,
+              "-f",
+              "rawvideo",
+              "-pix_fmt",
+              pixelFormat,
+              "-threads",
+              "1",
+              "pipe:1",
+            ],
+          ],
+          [
+            "magick",
+            [
+              "-limit",
+              "area",
+              "24MP",
+              `${file}[0]`,
+              ...(alpha ? ["-alpha", "on"] : []),
+              "-resize",
+              `${width}x${height}!`,
+              ...(!alpha ? ["-alpha", "remove"] : []),
+              "-depth",
+              "8",
+              alpha ? "rgba:-" : "rgb:-",
+            ],
+          ],
+          ["python3", ["-c", pillow, file, String(width), String(height), alpha ? "RGBA" : "RGB"]],
+        ];
   for (const [program, args, input] of attempts) {
     signal?.throwIfAborted();
     try {
@@ -174,8 +235,12 @@ async function samplePixels(file, width, height, channels, signal) {
       signal?.throwIfAborted();
     }
   }
-  throw imageError("IMAGE_DECODE", process.platform === "win32" ? "无法用 Windows System.Drawing 读取背景图片。" :
-    "无法读取背景图片。请检查 ffmpeg、ImageMagick 或带 Pillow 的 Python 3 是否可用。");
+  throw imageError(
+    "IMAGE_DECODE",
+    process.platform === "win32"
+      ? "无法用 Windows System.Drawing 读取背景图片。"
+      : "无法读取背景图片。请检查 ffmpeg、ImageMagick 或带 Pillow 的 Python 3 是否可用。",
+  );
 }
 
 export async function sampleImage(file, width, height, { signal } = {}) {
@@ -195,7 +260,7 @@ function darken(bytes, brightness) {
   const colors = new Uint32Array(bytes.length / 3);
   for (let i = 0; i < colors.length; i++) {
     const offset = i * 3;
-    const channel = index => Math.round(bytes[offset + index] * brightness / 100);
+    const channel = (index) => Math.round((bytes[offset + index] * brightness) / 100);
     colors[i] = (channel(0) << 16) | (channel(1) << 8) | channel(2);
   }
   return colors;
@@ -220,20 +285,33 @@ export function backgroundCache(workspace, redraw, sample = sampleImage) {
       const controller = new AbortController();
       const current = { key, controller };
       entry = current;
-      void localImagePath(workspace, imageFile).then(file => sample(file, width, height, { signal: controller.signal }))
-        .then(bytes => { current.image = { width, height, colors: darken(bytes, brightness) }; })
-        .catch(error => { current.notice = error.message; })
-        .finally(() => { if (!controller.signal.aborted) redraw(); });
+      void localImagePath(workspace, imageFile)
+        .then((file) => sample(file, width, height, { signal: controller.signal }))
+        .then((bytes) => {
+          current.image = { width, height, colors: darken(bytes, brightness) };
+        })
+        .catch((error) => {
+          current.notice = error.message;
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) redraw();
+        });
       return current;
     },
-    close() { entry?.controller.abort(); },
+    close() {
+      entry?.controller.abort();
+    },
   };
 }
 
 export function terminalBackgroundSnippet(file, brightness) {
-  return JSON.stringify({
-    backgroundImage: file,
-    backgroundImageOpacity: brightness / 100,
-    backgroundImageStretchMode: "uniformToFill",
-  }, null, 2);
+  return JSON.stringify(
+    {
+      backgroundImage: file,
+      backgroundImageOpacity: brightness / 100,
+      backgroundImageStretchMode: "uniformToFill",
+    },
+    null,
+    2,
+  );
 }

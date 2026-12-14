@@ -2,12 +2,26 @@ import { themes } from "./tui-settings.mjs";
 import { clipLine, textWidth } from "./tui-terminal.mjs";
 
 function rgb(hex) {
-  return [1, 3, 5].map(offset => Number.parseInt(hex.slice(offset, offset + 2), 16));
+  return [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16));
 }
 
 const ansiColors = [
-  "#000000", "#aa0000", "#00aa00", "#aa5500", "#0000aa", "#aa00aa", "#00aaaa", "#aaaaaa",
-  "#555555", "#ff5555", "#55ff55", "#ffff55", "#5555ff", "#ff55ff", "#55ffff", "#ffffff",
+  "#000000",
+  "#aa0000",
+  "#00aa00",
+  "#aa5500",
+  "#0000aa",
+  "#aa00aa",
+  "#00aaaa",
+  "#aaaaaa",
+  "#555555",
+  "#ff5555",
+  "#55ff55",
+  "#ffff55",
+  "#5555ff",
+  "#ff55ff",
+  "#55ffff",
+  "#ffffff",
 ].map(rgb);
 
 function ansiBackground(hex) {
@@ -35,11 +49,11 @@ function pixelColor(pixel) {
 }
 
 function imageColumn(image, width, x) {
-  return Math.floor(x * image.width / (width + 1));
+  return Math.floor((x * image.width) / (width + 1));
 }
 
 function imageRow(image, height, y) {
-  return Math.floor(y * image.height / (height * 2)) * image.width;
+  return Math.floor((y * image.height) / (height * 2)) * image.width;
 }
 
 const wallpaperCache = new WeakMap();
@@ -58,7 +72,12 @@ function wallpaper(image, width, height) {
       const upper = image.colors[top + imageColumns[start]];
       const lower = image.colors[bottom + imageColumns[start]];
       let end = start + 1;
-      while (end < width && image.colors[top + imageColumns[end]] === upper && image.colors[bottom + imageColumns[end]] === lower) end++;
+      while (
+        end < width &&
+        image.colors[top + imageColumns[end]] === upper &&
+        image.colors[bottom + imageColumns[end]] === lower
+      )
+        end++;
       bytes += `\x1b[38;2;${pixelColor(upper)};48;2;${pixelColor(lower)}m${"▀".repeat(end - start)}`;
       start = end;
     }
@@ -74,7 +93,7 @@ export function createCanvas(columns, height, settings, image) {
   const ansi = settings.theme === "minimal-ansi";
   const override = settings.background && (ansi ? ansiBackground(settings.background) : settings.background);
   const base = palette.bg && (override || palette.bg);
-  const panel = palette.panel && (image ? palette.panel : (override || palette.panel));
+  const panel = palette.panel && (image ? palette.panel : override || palette.panel);
   const popup = settings.theme === "transparent" ? themes["mist-blue"] : palette;
   const backgrounds = { base, panel, select: palette.select, popup: popup.panel, popupSelect: popup.select };
   const spans = Array.from({ length: height }, () => []);
@@ -89,7 +108,7 @@ export function createCanvas(columns, height, settings, image) {
     const floating = surface === "popup" || surface === "popupSelect";
     const bold = ["brand", "strong"].includes(role) ? ";1" : "";
     const colors = floating ? popup : palette;
-    const ink = !ansi && shade ? shade : colors[role] ?? colors.accent;
+    const ink = !ansi && shade ? shade : (colors[role] ?? colors.accent);
     const paper = !ansi && backShade ? backShade : backgrounds[surface];
     spans[y - 1].push(`\x1b[${x}G\x1b[0;${color(ink)};${color(paper, true)}${bold}m${line}`);
     return textWidth(line);
@@ -133,8 +152,12 @@ export function createCanvas(columns, height, settings, image) {
 
   function finish() {
     const paper = image ? wallpaper(image, width, height) : null;
-    return { columns, surface: `${settings.theme}|${settings.background}`, image,
-      rows: spans.map((row, index) => (paper ? paper[index] : flat) + row.join("")) };
+    return {
+      columns,
+      surface: `${settings.theme}|${settings.background}`,
+      image,
+      rows: spans.map((row, index) => (paper ? paper[index] : flat) + row.join("")),
+    };
   }
   return { put, target, center, halfBlock, box, selected, finish, targets };
 }

@@ -1,5 +1,12 @@
 import { lstatSync, readdirSync, unlinkSync } from "node:fs";
-import { managedChild, managedDirectory, ordinaryFile, readManagedFile, sameFile, writeManagedMarkdown } from "./managed-files.mjs";
+import {
+  managedChild,
+  managedDirectory,
+  ordinaryFile,
+  readManagedFile,
+  sameFile,
+  writeManagedMarkdown,
+} from "./managed-files.mjs";
 
 const parts = ["live-progress"];
 const taskId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
@@ -39,9 +46,17 @@ export function readLiveProgress(stateRoot, task, now = Date.now()) {
     if (!directory) return null;
     const entry = readEntry(directory, task.id);
     const value = entry?.value;
-    if (!value || value.writer_pid !== task.writer_pid || value.owner !== task.owner ||
-        value.session_name !== task.session_name || value.thread_id !== task.thread_id || !value.progress ||
-        typeof value.progress !== "object" || Array.isArray(value.progress)) return null;
+    if (
+      !value ||
+      value.writer_pid !== task.writer_pid ||
+      value.owner !== task.owner ||
+      value.session_name !== task.session_name ||
+      value.thread_id !== task.thread_id ||
+      !value.progress ||
+      typeof value.progress !== "object" ||
+      Array.isArray(value.progress)
+    )
+      return null;
     const age = now - Date.parse(value.updated_at);
     if (!Number.isFinite(age) || age < -1000 || age > staleAfter || writerExited(value.writer_pid)) return null;
     return value;
@@ -66,9 +81,13 @@ export function clearAbandonedLiveProgress(stateRoot) {
       try {
         const entry = readEntry(directory, name.slice(0, -5));
         if (entry && writerExited(entry.value.writer_pid)) removeEntry(stateRoot, entry);
-      } catch { /* A heartbeat may be replaced or removed concurrently. */ }
+      } catch {
+        /* A heartbeat may be replaced or removed concurrently. */
+      }
     }
-  } catch { /* The progress channel is optional. */ }
+  } catch {
+    /* The progress channel is optional. */
+  }
 }
 
 export function createLiveProgress(stateRoot, { id, owner, session_name: sessionName }) {
@@ -83,8 +102,15 @@ export function createLiveProgress(stateRoot, { id, owner, session_name: session
     lastWrite = performance.now();
     try {
       const { threadId, progress } = snapshot();
-      const data = JSON.stringify({ task_id: id, owner, session_name: sessionName, thread_id: threadId,
-        writer_pid: process.pid, updated_at: new Date().toISOString(), progress });
+      const data = JSON.stringify({
+        task_id: id,
+        owner,
+        session_name: sessionName,
+        thread_id: threadId,
+        writer_pid: process.pid,
+        updated_at: new Date().toISOString(),
+        progress,
+      });
       const directory = Buffer.byteLength(data) <= maxBytes && managedDirectory(stateRoot, parts, true);
       if (directory) {
         const file = managedChild(directory, `${id}.json`);
@@ -95,7 +121,9 @@ export function createLiveProgress(stateRoot, { id, owner, session_name: session
           published = true;
         }
       }
-    } catch { /* A failed heartbeat must never affect the turn. */ }
+    } catch {
+      /* A failed heartbeat must never affect the turn. */
+    }
     timer = setTimeout(flush, heartbeatInterval).unref();
   }
 
@@ -118,7 +146,9 @@ export function createLiveProgress(stateRoot, { id, owner, session_name: session
         const directory = managedDirectory(stateRoot, parts);
         const entry = directory && readEntry(directory, id);
         if (entry?.value.writer_pid === process.pid) removeEntry(stateRoot, entry);
-      } catch { /* The progress channel is optional. */ }
+      } catch {
+        /* The progress channel is optional. */
+      }
     },
   };
 }

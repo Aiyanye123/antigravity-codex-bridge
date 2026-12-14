@@ -8,8 +8,8 @@ import { displayCommand } from "./tui-command.mjs";
 
 const dispatchStates = new Set(["dispatching", "queued", "awaiting_send"]);
 const receiptStates = ["reported", "no_report", "failed", "interrupted"];
-const activeSql = [...ongoing].map(state => `'${state}'`).join(", ");
-const receiptSql = receiptStates.map(state => `'${state}'`).join(", ");
+const activeSql = [...ongoing].map((state) => `'${state}'`).join(", ");
+const receiptSql = receiptStates.map((state) => `'${state}'`).join(", ");
 const attentionLabels = {
   awaiting_send: "等待发送草稿",
   waiting_approval: "等待批准操作",
@@ -18,10 +18,12 @@ const attentionLabels = {
 };
 const eventLimit = 16;
 
-const clean = (value, limit) => typeof value === "string" ?
-  excerpt(value.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069\s]+/gu, " ").trim(), limit).replaceAll("\n", " ") : "";
-const items = value => Array.isArray(value) ? value : [];
-const counter = (value, fallback = 0) => Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+const clean = (value, limit) =>
+  typeof value === "string"
+    ? excerpt(value.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069\s]+/gu, " ").trim(), limit).replaceAll("\n", " ")
+    : "";
+const items = (value) => (Array.isArray(value) ? value : []);
+const counter = (value, fallback = 0) => (Number.isSafeInteger(value) && value >= 0 ? value : fallback);
 
 function pathKey(path) {
   const value = resolve(path);
@@ -52,55 +54,90 @@ function workspaceRoots(workspace, bindings) {
 }
 
 function filePaths(changeSet) {
-  return [...new Set(items(changeSet?.entries).slice(0, 30).map(change => {
-    const path = clean(change?.path, 256);
-    const move = clean(change?.move_path, 256);
-    return path && (move ? `${path} → ${move}` : path);
-  }).filter(Boolean))];
+  return [
+    ...new Set(
+      items(changeSet?.entries)
+        .slice(0, 30)
+        .map((change) => {
+          const path = clean(change?.path, 256);
+          const move = clean(change?.move_path, 256);
+          return path && (move ? `${path} → ${move}` : path);
+        })
+        .filter(Boolean),
+    ),
+  ];
 }
 
 function progressSummary(heartbeat) {
   const progress = heartbeat?.progress;
   if (!progress) return null;
-  const steps = items(progress.plan?.steps).slice(0, 8).map(item => ({
-    step: clean(item?.step, 120), status: clean(item?.status, 24),
-  })).filter(item => item.step);
-  const operations = items(progress.active_operations).slice(0, 8).map(item => ({
-    type: clean(item?.type, 36),
-    summary: clean(item?.type === "commandExecution" ? displayCommand(item.summary) : item?.summary, 120),
-  })).filter(item => item.type);
-  const plan = steps.length || progress.plan?.explanation ? { steps, explanation: clean(progress.plan?.explanation, 240) } : null;
-  return { plan, operations, commandCount: counter(progress.command_count),
-    files: filePaths(progress.changed_files), tokenUsage: counter(progress.token_usage?.total?.total_tokens, null) };
+  const steps = items(progress.plan?.steps)
+    .slice(0, 8)
+    .map((item) => ({
+      step: clean(item?.step, 120),
+      status: clean(item?.status, 24),
+    }))
+    .filter((item) => item.step);
+  const operations = items(progress.active_operations)
+    .slice(0, 8)
+    .map((item) => ({
+      type: clean(item?.type, 36),
+      summary: clean(item?.type === "commandExecution" ? displayCommand(item.summary) : item?.summary, 120),
+    }))
+    .filter((item) => item.type);
+  const plan =
+    steps.length || progress.plan?.explanation ? { steps, explanation: clean(progress.plan?.explanation, 240) } : null;
+  return {
+    plan,
+    operations,
+    commandCount: counter(progress.command_count),
+    files: filePaths(progress.changed_files),
+    tokenUsage: counter(progress.token_usage?.total?.total_tokens, null),
+  };
 }
 
 function reportSummary(task) {
   if (!task) return null;
   let evidence;
-  try { evidence = decodeTurnEvidence(task.tool_results_json); }
-  catch { /* A damaged older record can still have a usable text summary. */ }
-  const commands = items(evidence?.tool_results).slice(-10).map(item => ({
-    command: clean(displayCommand(item?.display_command || item?.command), 200),
-    exitCode: Number.isInteger(item?.exit_code) ? item.exit_code : null,
-  })).filter(item => item.command);
+  try {
+    evidence = decodeTurnEvidence(task.tool_results_json);
+  } catch {
+    /* A damaged older record can still have a usable text summary. */
+  }
+  const commands = items(evidence?.tool_results)
+    .slice(-10)
+    .map((item) => ({
+      command: clean(displayCommand(item?.display_command || item?.command), 200),
+      exitCode: Number.isInteger(item?.exit_code) ? item.exit_code : null,
+    }))
+    .filter((item) => item.command);
   const files = filePaths(evidence?.changed_files);
   const outcome = parseOutcome(task.state, task.report);
   const summary = clean(reportFields(task.report, "summary", outcome?.summary).report || task.detail, 320);
-  return { summary, commandCount: counter(evidence?.command_count, commands.length), commands, fileCount: files.length, files };
+  return {
+    summary,
+    commandCount: counter(evidence?.command_count, commands.length),
+    commands,
+    fileCount: files.length,
+    files,
+  };
 }
 
 function attentionText(task) {
   if (task?.state !== "waiting_approval") return attentionLabels[task?.state] ?? null;
   let requests;
-  try { requests = JSON.parse(task.approvals_json); }
-  catch { /* The state is enough for a generic alert. */ }
+  try {
+    requests = JSON.parse(task.approvals_json);
+  } catch {
+    /* The state is enough for a generic alert. */
+  }
   const labels = { command: "等待批准命令", file_change: "等待批准文件修改", permissions: "等待授予权限" };
   return labels[items(requests)[0]?.type] ?? attentionLabels.waiting_approval;
 }
 
 function readGroups(bindings, tasks, workspace) {
   const roots = workspaceRoots(workspace, bindings);
-  const includes = path => roots.some(root => inside(root, path));
+  const includes = (path) => roots.some((root) => inside(root, path));
   const groups = new Map();
   const worker = (owner, session, directory) => {
     const key = JSON.stringify([owner, session, pathKey(directory)]);
@@ -129,11 +166,14 @@ function workerState(task) {
 }
 
 function newOperations(progress, previous) {
-  const summaries = item => [
-    ...items(item?.operations).map(operation => operation.summary).filter(Boolean), ...items(item?.files),
+  const summaries = (item) => [
+    ...items(item?.operations)
+      .map((operation) => operation.summary)
+      .filter(Boolean),
+    ...items(item?.files),
   ];
   const prior = summaries(previous);
-  return summaries(progress).filter(value => {
+  return summaries(progress).filter((value) => {
     const index = prior.indexOf(value);
     if (index < 0) return true;
     prior.splice(index, 1);
@@ -214,34 +254,61 @@ export function openMonitorData({ stateDb, workspace }) {
       const prior = priorWorkers.get(id);
       const state = workerState(task);
       const active = ongoing.has(state);
-      const mode = (active ? task.execution_mode : binding?.execution_mode ?? task?.execution_mode) === "cli" ? "cli" : "app";
+      const mode =
+        (active ? task.execution_mode : (binding?.execution_mode ?? task?.execution_mode)) === "cli" ? "cli" : "app";
       const threadId = binding?.thread_id ?? task?.thread_id;
-      const progress = active && mode === "cli" && task.writer_pid ? progressSummary(readLiveProgress(stateRoot, task, now)) : null;
+      const progress =
+        active && mode === "cli" && task.writer_pid ? progressSummary(readLiveProgress(stateRoot, task, now)) : null;
       const changedState = prior?.state !== state || prior?.taskId !== task?.id;
       let startedAt = null;
       if (active) {
         // Existing work has no saved start timestamp. An observed transition to running does.
-        startedAt = changedState && prior?.taskId === task.id && state === "running" && dispatchStates.has(prior.state) ?
-          task.updated_at : (prior?.taskId === task.id && prior.startedAt) || task.created_at || null;
+        startedAt =
+          changedState && prior?.taskId === task.id && state === "running" && dispatchStates.has(prior.state)
+            ? task.updated_at
+            : (prior?.taskId === task.id && prior.startedAt) || task.created_at || null;
       }
       const branch = clean(binding?.worktree_branch, 100) || null;
       const attention = attentionText(task);
-      const view = { id, label: branch ?? clean(basename(directory), 100), directory: clean(directory, 320), branch,
-        session: clean(group.session, 48), threadTitle: null, threadCode: clean(threadId?.slice(0, 8), 8) || null,
-        mode, state, startedAt, attention, progress, report: group.receipt ?? null };
+      const view = {
+        id,
+        label: branch ?? clean(basename(directory), 100),
+        directory: clean(directory, 320),
+        branch,
+        session: clean(group.session, 48),
+        threadTitle: null,
+        threadCode: clean(threadId?.slice(0, 8), 8) || null,
+        mode,
+        state,
+        startedAt,
+        attention,
+        progress,
+        report: group.receipt ?? null,
+      };
       workers.set(id, { taskId: task?.id, state, startedAt, progress });
-      if (!managers.has(managerId)) managers.set(managerId, {
-        id: managerId, label: `Antigravity · ${clean(owner.slice(0, 8), 8)}`, workspace: clean(basename(binding?.repo_root ?? directory), 100),
-        workers: [], runningCount: 0, attentionCount: 0,
-      });
+      if (!managers.has(managerId))
+        managers.set(managerId, {
+          id: managerId,
+          label: `Antigravity · ${clean(owner.slice(0, 8), 8)}`,
+          workspace: clean(basename(binding?.repo_root ?? directory), 100),
+          workers: [],
+          runningCount: 0,
+          attentionCount: 0,
+        });
       const manager = managers.get(managerId);
       manager.workers.push(view);
       if (state === "running") manager.runningCount++;
       if (attention) manager.attentionCount++;
 
-      const emit = (type, label = "") => events.push({
-        id: `event-${++sequence}`, type, workerId: id, managerId, label, time: new Date(now).toISOString(),
-      });
+      const emit = (type, label = "") =>
+        events.push({
+          id: `event-${++sequence}`,
+          type,
+          workerId: id,
+          managerId,
+          label,
+          time: new Date(now).toISOString(),
+        });
       if (changedState) {
         if (dispatchStates.has(state)) emit("dispatch");
         if (state === "running") emit("working");
@@ -256,10 +323,10 @@ export function openMonitorData({ stateDb, workspace }) {
     const managerList = [...managers.values()];
     for (const manager of managerList) {
       manager.workerCount = manager.workers.length;
-      manager.branchCount = new Set(manager.workers.map(worker => worker.directory)).size;
+      manager.branchCount = new Set(manager.workers.map((worker) => worker.directory)).size;
     }
     const next = JSON.stringify(managerList);
-    const recent = [...snapshot.events, ...events].filter(event => workers.has(event.workerId)).slice(-eventLimit);
+    const recent = [...snapshot.events, ...events].filter((event) => workers.has(event.workerId)).slice(-eventLimit);
     if (next === topology && !events.length) return snapshot;
     topology = next;
     snapshot = { workspace, managers: managerList, events: recent };

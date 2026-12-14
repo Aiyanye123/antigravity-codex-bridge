@@ -3,7 +3,18 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { EventEmitter } from "node:events";
-import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -16,41 +27,64 @@ import core from "../core.cjs";
 import { decodeDraftSpec, encodeDraftSpec, materializeDraftSpec } from "../src/draft-specs.mjs";
 import { createLiveProgress, readLiveProgress } from "../src/live-progress.mjs";
 import { outcomePrefixLimit, receiptInstruction } from "../src/receipt.mjs";
-import { ambiguousTaskMatchDetail, bindingStatus, dismissTask, listTasks, readWithRetry, refreshTask } from "../src/task-state.mjs";
+import {
+  ambiguousTaskMatchDetail,
+  bindingStatus,
+  dismissTask,
+  listTasks,
+  readWithRetry,
+  refreshTask,
+} from "../src/task-state.mjs";
 import { planWorktree, worktreeOverview } from "../src/worktree.mjs";
 
 const root = core.workspacePath(fileURLToPath(new URL("../", import.meta.url)));
 const scratchRoot = core.workspacePath(tmpdir());
 let scratch;
 
-before(() => { scratch = mkdtempSync(path.join(scratchRoot, "bridge-test-")); });
+before(() => {
+  scratch = mkdtempSync(path.join(scratchRoot, "bridge-test-"));
+});
 after(() => {
   if (!scratch) return;
   assert.equal(path.dirname(scratch), scratchRoot);
   assert.ok(path.basename(scratch).startsWith("bridge-test-"));
-  execFileSync("pwsh", ["-NoProfile", "-Command",
-    "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:BRIDGE_TEST_DIR,'OnlyErrorDialogs','SendToRecycleBin')"],
-    { env: { ...process.env, BRIDGE_TEST_DIR: scratch } });
+  execFileSync(
+    "pwsh",
+    [
+      "-NoProfile",
+      "-Command",
+      "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:BRIDGE_TEST_DIR,'OnlyErrorDialogs','SendToRecycleBin')",
+    ],
+    { env: { ...process.env, BRIDGE_TEST_DIR: scratch } },
+  );
 });
 
 const privateDraftUri = "codex://threads/new?path=%2Fworkspace&prompt=private-draft-body";
 
 test("App openers receive one URI and return safe, actionable failure details", async () => {
-  for (const [platform, expected] of [["win32", "powershell.exe"], ["darwin", "/usr/bin/open"], ["linux", "xdg-open"]]) {
-    await core.startDesktop(privateDraftUri, { platform, env: {}, spawnProcess(command, args, options) {
-      assert.equal(command, expected);
-      assert.equal(options.stdio, "ignore");
-      if (platform === "win32") {
-        assert.equal(options.env.AGY_CODEX_BRIDGE_URL, privateDraftUri);
-        assert.match(args.at(-1), /Start-Process -FilePath \$env:AGY_CODEX_BRIDGE_URL/);
-        assert.ok(!args.join(" ").includes(privateDraftUri));
-      } else {
-        assert.deepEqual(args, [privateDraftUri]);
-      }
-      const child = new EventEmitter();
-      queueMicrotask(() => child.emit("exit", 0, null));
-      return child;
-    } });
+  for (const [platform, expected] of [
+    ["win32", "powershell.exe"],
+    ["darwin", "/usr/bin/open"],
+    ["linux", "xdg-open"],
+  ]) {
+    await core.startDesktop(privateDraftUri, {
+      platform,
+      env: {},
+      spawnProcess(command, args, options) {
+        assert.equal(command, expected);
+        assert.equal(options.stdio, "ignore");
+        if (platform === "win32") {
+          assert.equal(options.env.AGY_CODEX_BRIDGE_URL, privateDraftUri);
+          assert.match(args.at(-1), /Start-Process -FilePath \$env:AGY_CODEX_BRIDGE_URL/);
+          assert.ok(!args.join(" ").includes(privateDraftUri));
+        } else {
+          assert.deepEqual(args, [privateDraftUri]);
+        }
+        const child = new EventEmitter();
+        queueMicrotask(() => child.emit("exit", 0, null));
+        return child;
+      },
+    });
   }
   const failure = (event, args) => () => {
     const child = new EventEmitter();
@@ -58,15 +92,25 @@ test("App openers receive one URI and return safe, actionable failure details", 
     return child;
   };
   const missing = Object.assign(new Error(privateDraftUri), { code: "ENOENT" });
-  await assert.rejects(core.startDesktop(privateDraftUri, { platform: "linux", env: {}, spawnProcess: failure("error", [missing]) }),
-    error => /Cannot find xdg-open.*execution_mode: "cli"/.test(error.message) && !error.message.includes("private-draft-body"));
-  await assert.rejects(core.startDesktop(privateDraftUri, { platform: "linux", env: {}, spawnProcess: failure("exit", [4, null]) }),
-    /desktop session.*execution_mode: "cli"/);
+  await assert.rejects(
+    core.startDesktop(privateDraftUri, { platform: "linux", env: {}, spawnProcess: failure("error", [missing]) }),
+    (error) =>
+      /Cannot find xdg-open.*execution_mode: "cli"/.test(error.message) &&
+      !error.message.includes("private-draft-body"),
+  );
+  await assert.rejects(
+    core.startDesktop(privateDraftUri, { platform: "linux", env: {}, spawnProcess: failure("exit", [4, null]) }),
+    /desktop session.*execution_mode: "cli"/,
+  );
   const child = new EventEmitter();
   let unreferenced = false;
-  child.unref = () => { unreferenced = true; };
-  await assert.rejects(core.startDesktop(privateDraftUri, { platform: "linux", timeout: 5, spawnProcess: () => child }),
-    error => error.code === "APP_OPEN_UNCONFIRMED" && !error.message.includes("private-draft-body"));
+  child.unref = () => {
+    unreferenced = true;
+  };
+  await assert.rejects(
+    core.startDesktop(privateDraftUri, { platform: "linux", timeout: 5, spawnProcess: () => child }),
+    (error) => error.code === "APP_OPEN_UNCONFIRMED" && !error.message.includes("private-draft-body"),
+  );
   assert.equal(unreferenced, true);
 });
 
@@ -76,7 +120,7 @@ test("child cleanup uses stdin, SIGTERM and SIGKILL without waiting on inherited
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
   const signals = [];
-  child.kill = signal => {
+  child.kill = (signal) => {
     assert.equal(child.stdin.writableEnded, true);
     signals.push(signal);
     if (signal === "SIGKILL") child.emit("exit", null, signal);
@@ -112,8 +156,11 @@ test("workspace identity accepts real directory aliases and rejects missing path
 test("packaged MCP rejects invalid and legacy default modes before opening the state file", () => {
   const statePath = path.join(scratch, "invalid-mode.sqlite");
   for (const mode of ["invalid", "desktop", "direct"]) {
-    const result = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "mcp.cjs",
-      scratch, statePath, "unused", mode], { cwd: root, encoding: "utf8" });
+    const result = spawnSync(
+      process.execPath,
+      ["--disable-warning=ExperimentalWarning", "mcp.cjs", scratch, statePath, "unused", mode],
+      { cwd: root, encoding: "utf8" },
+    );
     assert.ifError(result.error);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /\[app\|cli\]/);
@@ -123,14 +170,22 @@ test("packaged MCP rejects invalid and legacy default modes before opening the s
 
 function insertTask(db, state, owner = "owner", thread = null) {
   const id = randomUUID();
-  db.prepare("INSERT INTO tasks(id, owner, workspace, state, thread_id) VALUES (?, ?, ?, ?, ?)").run(id, owner, root, state, thread);
+  db.prepare("INSERT INTO tasks(id, owner, workspace, state, thread_id) VALUES (?, ?, ?, ?, ?)").run(
+    id,
+    owner,
+    root,
+    state,
+    thread,
+  );
   return id;
 }
 
 test("migration converts legacy modes, preserves unknown times and tracks task changes", () => {
   const file = path.join(scratch, "legacy.sqlite");
   const old = new DatabaseSync(file);
-  old.exec("CREATE TABLE tasks(id TEXT PRIMARY KEY, owner TEXT, workspace TEXT, state TEXT, thread_id TEXT, turn_id TEXT, report TEXT, detail TEXT)");
+  old.exec(
+    "CREATE TABLE tasks(id TEXT PRIMARY KEY, owner TEXT, workspace TEXT, state TEXT, thread_id TEXT, turn_id TEXT, report TEXT, detail TEXT)",
+  );
   const id = insertTask(old, "queued");
   old.close();
   const db = core.openDatabase(file);
@@ -147,19 +202,31 @@ test("migration converts legacy modes, preserves unknown times and tracks task c
     assert.equal(recent.task_id, next);
     assert.ok(Date.parse(recent.created_at));
     assert.equal(recent.updated_at, recent.created_at);
-    assert.deepEqual(listTasks(db, "owner", 10).map(t => t.task_id), [next, id]);
+    assert.deepEqual(
+      listTasks(db, "owner", 10).map((t) => t.task_id),
+      [next, id],
+    );
     db.prepare("UPDATE tasks SET execution_mode = 'desktop', desktop_fallback = 1 WHERE id = ?").run(next);
     db.prepare("UPDATE tasks SET execution_mode = 'direct' WHERE id = ?").run(id);
     core.saveBinding(db, "owner", "default", null, next, root, null, "desktop");
     core.saveBinding(db, "owner", "feature", null, id, root, null, "direct");
-  } finally { db.close(); }
+  } finally {
+    db.close();
+  }
   const upgraded = core.openDatabase(file);
   try {
-    assert.deepEqual(listTasks(upgraded, "owner", 10).map(task => [task.execution_mode, task.app_fallback]),
-      [["app", true], ["cli", false]]);
+    assert.deepEqual(
+      listTasks(upgraded, "owner", 10).map((task) => [task.execution_mode, task.app_fallback]),
+      [
+        ["app", true],
+        ["cli", false],
+      ],
+    );
     assert.equal(core.getBinding(upgraded, "owner").execution_mode, "app");
     assert.equal(core.getBinding(upgraded, "owner", "feature").execution_mode, "cli");
-  } finally { upgraded.close(); }
+  } finally {
+    upgraded.close();
+  }
 });
 
 test("MCP startup clears expired receipts without changing task history or bindings", async () => {
@@ -173,8 +240,12 @@ test("MCP startup clears expired receipts without changing task history or bindi
     ["failed", old, null, true],
     ["reported", old, recent, false],
     ["reported", null, null, false],
-    ...["awaiting_send", "dispatching", "queued", "dispatch_unknown", "running"]
-      .map(state => [state, old, old, false]),
+    ...["awaiting_send", "dispatching", "queued", "dispatch_unknown", "running"].map((state) => [
+      state,
+      old,
+      old,
+      false,
+    ]),
   ];
   const expired = new Set();
   let oldestReported;
@@ -183,16 +254,23 @@ test("MCP startup clears expired receipts without changing task history or bindi
   try {
     for (const [state, createdAt, updatedAt, shouldExpire] of cases) {
       const id = insertTask(db, state, "owner", randomUUID());
-      db.prepare("UPDATE tasks SET report = ?, detail = ?, turn_id = ? WHERE id = ?")
-        .run("Complete receipt", "Original detail", randomUUID(), id);
+      db.prepare("UPDATE tasks SET report = ?, detail = ?, turn_id = ? WHERE id = ?").run(
+        "Complete receipt",
+        "Original detail",
+        randomUUID(),
+        id,
+      );
       db.prepare("UPDATE tasks SET created_at = ?, updated_at = ? WHERE id = ?").run(createdAt, updatedAt, id);
       if (shouldExpire) {
         expired.add(id);
         if (state === "reported") oldestReported = id;
       }
     }
-    db.prepare("INSERT INTO bindings (owner, thread_id, pending_task_id) VALUES (?, ?, ?)")
-      .run("another-owner", randomUUID(), randomUUID());
+    db.prepare("INSERT INTO bindings (owner, thread_id, pending_task_id) VALUES (?, ?, ?)").run(
+      "another-owner",
+      randomUUID(),
+      randomUUID(),
+    );
     beforeTasks = db.prepare("SELECT * FROM tasks ORDER BY rowid").all();
     beforeBindings = db.prepare("SELECT * FROM bindings").all();
     // Simulate a database created with the previous trigger, which touched timestamps for every report change.
@@ -204,15 +282,23 @@ test("MCP startup clears expired receipts without changing task history or bindi
         UPDATE tasks SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = NEW.id;
       END;
     `);
-  } finally { db.close(); }
+  } finally {
+    db.close();
+  }
 
   const client = new Client({ name: "receipt-retention-test", version: "1" });
-  const transport = new StdioClientTransport({ command: process.execPath,
-    args: [path.join(root, "mcp.cjs"), ".", file, "unused"], cwd: root });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(root, "mcp.cjs"), ".", file, "unused"],
+    cwd: root,
+  });
   await client.connect(transport);
   const call = async (name, args) => {
-    const response = await client.callTool({ name, arguments: args,
-      _meta: { "antigravity.google/root_conversation_id": "owner" } });
+    const response = await client.callTool({
+      name,
+      arguments: args,
+      _meta: { "antigravity.google/root_conversation_id": "owner" },
+    });
     assert.ok(!response.isError, JSON.stringify(response.content));
     return JSON.parse(response.content[0].text);
   };
@@ -221,39 +307,65 @@ test("MCP startup clears expired receipts without changing task history or bindi
     assert.equal(status.state, "reported");
     assert.equal(status.has_report, false);
     assert.match(status.report_note, /completed.*30 days/);
-    assert.ok((await call("list_tasks", {})).tasks.some(task => task.task_id === oldestReported));
+    assert.ok((await call("list_tasks", {})).tasks.some((task) => task.task_id === oldestReported));
 
     const cleaned = new DatabaseSync(file);
     try {
       const tasks = cleaned.prepare("SELECT * FROM tasks ORDER BY rowid").all();
-      assert.deepEqual(tasks, beforeTasks.map(task => expired.has(task.id) ? Object.assign(task, { report: null }) : task));
+      assert.deepEqual(
+        tasks,
+        beforeTasks.map((task) => (expired.has(task.id) ? Object.assign(task, { report: null }) : task)),
+      );
       assert.deepEqual(cleaned.prepare("SELECT * FROM bindings").all(), beforeBindings);
-      const running = tasks.find(task => task.state === "running");
+      const running = tasks.find((task) => task.state === "running");
       core.recordResult(cleaned, running.id, "reported", "New receipt");
       assert.ok(cleaned.prepare("SELECT updated_at FROM tasks WHERE id = ?").get(running.id).updated_at > old);
-    } finally { cleaned.close(); }
-  } finally { await client.close(); }
+    } finally {
+      cleaned.close();
+    }
+  } finally {
+    await client.close();
+  }
 });
 
 async function withReportBridge(statePath, run) {
   const client = new Client({ name: "report-file-test", version: "1" });
-  await client.connect(new StdioClientTransport({ command: process.execPath,
-    args: [path.join(root, "mcp.cjs"), root, statePath, "unused"], cwd: root }));
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [path.join(root, "mcp.cjs"), root, statePath, "unused"],
+      cwd: root,
+    }),
+  );
   try {
     await run(async (method, task) => {
-      const reply = await client.callTool({ name: method,
-        arguments: { task_id: task.id, report_mode: "full", ...(method === "status" && { session_name: task.session_name }) },
-        _meta: { "antigravity.google/root_conversation_id": "owner" } });
+      const reply = await client.callTool({
+        name: method,
+        arguments: {
+          task_id: task.id,
+          report_mode: "full",
+          ...(method === "status" && { session_name: task.session_name }),
+        },
+        _meta: { "antigravity.google/root_conversation_id": "owner" },
+      });
       assert.ok(!reply.isError, JSON.stringify(reply.content));
       return { result: JSON.parse(reply.content[0].text), bytes: Buffer.byteLength(JSON.stringify(reply)) };
     });
-  } finally { await client.close(); }
+  } finally {
+    await client.close();
+  }
 }
 
-function saveReportFixture(db, workspace, report, { id = randomUUID(), session = "default", created = new Date().toISOString() } = {}) {
-  db.prepare(`INSERT INTO tasks(id, owner, session_name, workspace, thread_id, turn_id, state, report)
-    VALUES (?, 'owner', ?, ?, ?, ?, 'reported', ?)`)
-    .run(id, session, workspace, randomUUID(), randomUUID(), report);
+function saveReportFixture(
+  db,
+  workspace,
+  report,
+  { id = randomUUID(), session = "default", created = new Date().toISOString() } = {},
+) {
+  db.prepare(
+    `INSERT INTO tasks(id, owner, session_name, workspace, thread_id, turn_id, state, report)
+    VALUES (?, 'owner', ?, ?, ?, ?, 'reported', ?)`,
+  ).run(id, session, workspace, randomUUID(), randomUUID(), report);
   db.prepare("UPDATE tasks SET created_at = ? WHERE id = ?").run(created, id);
   return db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 }
@@ -263,14 +375,19 @@ function readReportFile(file) {
   assert.ok(text.startsWith("---\n"));
   const end = text.indexOf("\n---\n\n", 4);
   assert.ok(end > 0);
-  const metadata = Object.fromEntries(text.slice(4, end).split("\n").map(line => {
-    const split = line.indexOf(": ");
-    return [line.slice(0, split), JSON.parse(line.slice(split + 2))];
-  }));
+  const metadata = Object.fromEntries(
+    text
+      .slice(4, end)
+      .split("\n")
+      .map((line) => {
+        const split = line.indexOf(": ");
+        return [line.slice(0, split), JSON.parse(line.slice(split + 2))];
+      }),
+  );
   return { text, metadata, body: text.slice(end + "\n---\n\n".length) };
 }
 
-test("full report tools export oversized Markdown with task metadata, exact headings and stable paths", async t => {
+test("full report tools export oversized Markdown with task metadata, exact headings and stable paths", async (t) => {
   const target = path.join(scratch, "export-state");
   mkdirSync(target);
   const statePath = path.join(target, "bridge.sqlite");
@@ -279,8 +396,13 @@ test("full report tools export oversized Markdown with task metadata, exact head
   const secondWorkspace = path.join(scratch, "second", "示例项目");
   const summary = "验证通过，详细证据见章节。";
   const intro = `AGY_SUMMARY_BEGIN\r\nOutcome: completed\r\n${summary}\r\nAGY_SUMMARY_END\r\n`;
-  const report = intro + "```sh\r\n# 这不是目录\r\n```\r\n" + Array.from({ length: 24 }, (_, i) =>
-    `${"#".repeat(i % 3 + 1)} 章节 ${i + 1}\r\n${"这一段用来核对中文报告与原始换行。".repeat(11)}\n`).join("");
+  const report =
+    intro +
+    "```sh\r\n# 这不是目录\r\n```\r\n" +
+    Array.from(
+      { length: 24 },
+      (_, i) => `${"#".repeat((i % 3) + 1)} 章节 ${i + 1}\r\n${"这一段用来核对中文报告与原始换行。".repeat(11)}\n`,
+    ).join("");
   const db = core.openDatabase(statePath);
   const created = "2026-11-28T00:15:00+08:00";
   const id = "01234567-0123-4123-8123-0123456789ab";
@@ -294,7 +416,7 @@ test("full report tools export oversized Markdown with task metadata, exact head
   const escaped = saveReportFixture(db, firstWorkspace, intro + '"'.repeat(3_600));
   db.close();
 
-  await withReportBridge(statePath, async call => {
+  await withReportBridge(statePath, async (call) => {
     assert.equal(Buffer.byteLength(atBodyLimit.report), 12_288);
     for (const tool of ["watch", "status"]) {
       const { result, bytes } = await call(tool, atBodyLimit);
@@ -313,8 +435,16 @@ test("full report tools export oversized Markdown with task metadata, exact head
     assert.match(path.basename(bucket), /^示例项目-[a-f0-9]{6}$/);
     assert.equal(path.basename(file), "2026-11-27_notes_01234567.md");
     const { text, metadata, body } = readReportFile(file);
-    assert.deepEqual(metadata, { task_id: id, session_name: "notes", workspace: firstWorkspace, thread_id: long.thread_id,
-      turn_id: long.turn_id, outcome: "completed", created_at: created, updated_at: long.updated_at });
+    assert.deepEqual(metadata, {
+      task_id: id,
+      session_name: "notes",
+      workspace: firstWorkspace,
+      thread_id: long.thread_id,
+      turn_id: long.turn_id,
+      outcome: "completed",
+      created_at: created,
+      updated_at: long.updated_at,
+    });
     assert.equal(body, report);
     assert.equal(result.report_bytes, Buffer.byteLength(text));
     const lines = text.split(/\r?\n/);
@@ -322,8 +452,11 @@ test("full report tools export oversized Markdown with task metadata, exact head
     assert.equal(result.report_headings.length, 20);
     for (let i = 0; i < 20; i++) {
       const heading = result.report_headings[i];
-      assert.deepEqual(heading, { title: `章节 ${i + 1}`, level: i % 3 + 1,
-        line: lines.indexOf(`${"#".repeat(i % 3 + 1)} 章节 ${i + 1}`) + 1 });
+      assert.deepEqual(heading, {
+        title: `章节 ${i + 1}`,
+        level: (i % 3) + 1,
+        line: lines.indexOf(`${"#".repeat((i % 3) + 1)} 章节 ${i + 1}`) + 1,
+      });
     }
     assert.ok(bytes < 4096);
     t.diagnostic(`report body=${Buffer.byteLength(report)} B, Markdown=${result.report_bytes} B, file MCP=${bytes} B`);
@@ -353,17 +486,21 @@ test("full report tools export oversized Markdown with task metadata, exact head
   });
 });
 
-test("startup deletes only expired managed Markdown and removes empty project buckets", async t => {
+test("startup deletes only expired managed Markdown and removes empty project buckets", async (t) => {
   const target = path.join(scratch, "prune-state");
   mkdirSync(target);
   const statePath = path.join(target, "bridge.sqlite");
   const report = `AGY_SUMMARY_BEGIN\nReady.\nAGY_SUMMARY_END\n${"x".repeat(13_000)}`;
   const db = core.openDatabase(statePath);
-  const tasks = Object.fromEntries(["old", "fresh", "active", "orphan", "recent-orphan", "linked-bucket"].map(name =>
-    [name, saveReportFixture(db, path.join(scratch, name), report)]));
+  const tasks = Object.fromEntries(
+    ["old", "fresh", "active", "orphan", "recent-orphan", "linked-bucket"].map((name) => [
+      name,
+      saveReportFixture(db, path.join(scratch, name), report),
+    ]),
+  );
   db.close();
   const files = {};
-  await withReportBridge(statePath, async call => {
+  await withReportBridge(statePath, async (call) => {
     for (const [name, task] of Object.entries(tasks)) files[name] = (await call("status", task)).result.report_file;
   });
   const old = new Date(Date.now() - 31 * 86400000);
@@ -371,15 +508,24 @@ test("startup deletes only expired managed Markdown and removes empty project bu
   const other = path.join(path.dirname(files.fresh), "notes.md");
   writeFileSync(other, "User note.");
   utimesSync(other, old, old);
-  const matching = path.join(path.dirname(files.fresh), path.basename(files.fresh).replace(/_[a-f0-9]{8}\.md$/, "_ffeeddcc.md"));
+  const matching = path.join(
+    path.dirname(files.fresh),
+    path.basename(files.fresh).replace(/_[a-f0-9]{8}\.md$/, "_ffeeddcc.md"),
+  );
   writeFileSync(matching, "Filename matches but no bridge metadata.");
   utimesSync(matching, old, old);
-  const link = path.join(path.dirname(files.fresh), path.basename(files.fresh).replace(/_[a-f0-9]{8}\.md$/, "_abcdef12.md"));
-  try { symlinkSync(files.orphan, link, "file"); }
-  catch (error) {
+  const link = path.join(
+    path.dirname(files.fresh),
+    path.basename(files.fresh).replace(/_[a-f0-9]{8}\.md$/, "_abcdef12.md"),
+  );
+  try {
+    symlinkSync(files.orphan, link, "file");
+  } catch (error) {
     if (process.platform !== "win32" || !["EPERM", "EACCES"].includes(error.code)) throw error;
     symlinkSync(path.dirname(files.orphan), link, "junction");
-    t.diagnostic("File symlinks require additional Windows privileges here. Verified a junction at a managed filename instead.");
+    t.diagnostic(
+      "File symlinks require additional Windows privileges here. Verified a junction at a managed filename instead.",
+    );
   }
   const external = path.join(scratch, "external-cache");
   const otherBucket = path.dirname(files["linked-bucket"]);
@@ -389,17 +535,22 @@ test("startup deletes only expired managed Markdown and removes empty project bu
   utimesSync(outside, old, old);
   const update = core.openDatabase(statePath);
   update.prepare("UPDATE tasks SET state = 'running' WHERE id = ?").run(tasks.active.id);
-  update.prepare("UPDATE tasks SET updated_at = ? WHERE id IN (?, ?)").run(old.toISOString(), tasks.old.id, tasks.active.id);
-  update.prepare("DELETE FROM tasks WHERE id IN (?, ?, ?)").run(tasks.orphan.id, tasks["recent-orphan"].id, tasks["linked-bucket"].id);
+  update
+    .prepare("UPDATE tasks SET updated_at = ? WHERE id IN (?, ?)")
+    .run(old.toISOString(), tasks.old.id, tasks.active.id);
+  update
+    .prepare("DELETE FROM tasks WHERE id IN (?, ?, ?)")
+    .run(tasks.orphan.id, tasks["recent-orphan"].id, tasks["linked-bucket"].id);
   update.close();
 
-  await withReportBridge(statePath, async call => {
+  await withReportBridge(statePath, async (call) => {
     assert.equal((await call("status", tasks.old)).result.has_report, false);
     for (const name of ["old", "orphan"]) {
       assert.equal(existsSync(files[name]), false);
       assert.equal(existsSync(path.dirname(files[name])), false);
     }
-    for (const file of [files.fresh, files.active, files["recent-orphan"], other, matching, outside]) assert.ok(existsSync(file), file);
+    for (const file of [files.fresh, files.active, files["recent-orphan"], other, matching, outside])
+      assert.ok(existsSync(file), file);
     assert.equal(lstatSync(link).isSymbolicLink(), true);
     assert.equal(lstatSync(otherBucket).isSymbolicLink(), true);
   });
@@ -419,10 +570,25 @@ test("late history cannot revive a dismissed task or replace a newer pending bin
     const next = insertTask(db, "awaiting_send");
     db.prepare("UPDATE bindings SET pending_task_id = ? WHERE owner = 'owner'").run(next);
     const prompt = `[AGY Codex task: ${id}]\n\nwork`;
-    await refreshTask(db, { async read(method) {
-      if (method === "thread/list") return { data: [{ id: thread, preview: prompt }] };
-      return { data: [{ id: turn, status: "completed", items: [{ type: "userMessage", content: [{ type: "text", text: prompt }] }] }] };
-    } }, stale, new Set());
+    await refreshTask(
+      db,
+      {
+        async read(method) {
+          if (method === "thread/list") return { data: [{ id: thread, preview: prompt }] };
+          return {
+            data: [
+              {
+                id: turn,
+                status: "completed",
+                items: [{ type: "userMessage", content: [{ type: "text", text: prompt }] }],
+              },
+            ],
+          };
+        },
+      },
+      stale,
+      new Set(),
+    );
     assert.equal(get().state, "cancelled");
     assert.equal(get().turn_id, null);
     assert.equal(db.prepare("SELECT pending_task_id FROM bindings").get().pending_task_id, next);
@@ -433,7 +599,9 @@ test("late history cannot revive a dismissed task or replace a newer pending bin
       assert.equal(task.state, "dismissed");
       assert.match(task.detail, /task may still run in Codex App/);
     }
-  } finally { db.close(); }
+  } finally {
+    db.close();
+  }
 });
 
 test("bounded history pages find a later thread and turn and report ambiguous markers", async () => {
@@ -443,72 +611,156 @@ test("bounded history pages find a later thread and turn and report ambiguous ma
     const get = () => db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
     const marker = `[AGY Codex task: ${id}]\n\nhello`;
     const calls = [];
-    await refreshTask(db, { async read(method, { cursor }) {
-      calls.push([method, cursor]);
-      if (!cursor) return { data: [], nextCursor: "more" };
-      if (method === "thread/list") return { data: [{ id: "chat", preview: marker }] };
-      return { data: [{ id: "turn", status: "completed", items: [{ type: "userMessage", content: [{ type: "text", text: marker }] }] }] };
-    } }, get(), new Set());
+    await refreshTask(
+      db,
+      {
+        async read(method, { cursor }) {
+          calls.push([method, cursor]);
+          if (!cursor) return { data: [], nextCursor: "more" };
+          if (method === "thread/list") return { data: [{ id: "chat", preview: marker }] };
+          return {
+            data: [
+              {
+                id: "turn",
+                status: "completed",
+                items: [{ type: "userMessage", content: [{ type: "text", text: marker }] }],
+              },
+            ],
+          };
+        },
+      },
+      get(),
+      new Set(),
+    );
     assert.equal(calls.length, 4);
     assert.equal(get().turn_id, "turn");
     const pending = insertTask(db, "awaiting_send");
     const row = () => db.prepare("SELECT * FROM tasks WHERE id = ?").get(pending);
-    await refreshTask(db, { async read(method, { cursor }) {
-      assert.equal(method, "thread/list");
-      return { data: [{ id: cursor ?? "first", preview: `[AGY Codex task: ${pending}]` }], nextCursor: cursor ? null : "second" };
-    } }, row(), new Set());
+    await refreshTask(
+      db,
+      {
+        async read(method, { cursor }) {
+          assert.equal(method, "thread/list");
+          return {
+            data: [{ id: cursor ?? "first", preview: `[AGY Codex task: ${pending}]` }],
+            nextCursor: cursor ? null : "second",
+          };
+        },
+      },
+      row(),
+      new Set(),
+    );
     assert.equal(row().thread_id, null);
     assert.match(row().detail, /Multiple Codex chats contain the same task marker/);
     let count = 0;
-    await refreshTask(db, { async read() { return { data: [], nextCursor: String(++count) }; } }, row(), new Set());
+    await refreshTask(
+      db,
+      {
+        async read() {
+          return { data: [], nextCursor: String(++count) };
+        },
+      },
+      row(),
+      new Set(),
+    );
     assert.equal(count, 5);
     const cursors = [];
-    await refreshTask(db, { async read(_method, { cursor }) {
-      cursors.push(cursor);
-      return { data: [], nextCursor: "repeated" };
-    } }, row(), new Set());
+    await refreshTask(
+      db,
+      {
+        async read(_method, { cursor }) {
+          cursors.push(cursor);
+          return { data: [], nextCursor: "repeated" };
+        },
+      },
+      row(),
+      new Set(),
+    );
     assert.deepEqual(cursors, [undefined, "repeated"]);
-  } finally { db.close(); }
+  } finally {
+    db.close();
+  }
 });
 
 test("binding directory follows current binding and degrades to null on read failure", async () => {
   const db = core.openDatabase(":memory:");
   try {
     core.saveBinding(db, "owner", "default", "second", null, null, null);
-    assert.deepEqual(await bindingStatus(db, "owner", async id => ({ directory: "workspace/" + id })),
-      { bound_thread_id: "second", bound_workspace: "workspace/second" });
-    assert.deepEqual(await bindingStatus(db, "owner", async () => { throw new Error("offline"); }),
-      { bound_thread_id: "second", bound_workspace: null });
-  } finally { db.close(); }
+    assert.deepEqual(await bindingStatus(db, "owner", async (id) => ({ directory: "workspace/" + id })), {
+      bound_thread_id: "second",
+      bound_workspace: "workspace/second",
+    });
+    assert.deepEqual(
+      await bindingStatus(db, "owner", async () => {
+        throw new Error("offline");
+      }),
+      { bound_thread_id: "second", bound_workspace: null },
+    );
+  } finally {
+    db.close();
+  }
 });
 
 test("history reads retry transient failures, stop at three attempts, and retain task ID and last error", async () => {
   const signal = new AbortController().signal;
   let reads = 0;
-  const reader = { async read() { if (++reads < 3) throw new Error("restart"); return "ok"; } };
+  const reader = {
+    async read() {
+      if (++reads < 3) throw new Error("restart");
+      return "ok";
+    },
+  };
   assert.equal(await readWithRetry(reader, "thread/read", {}, "task", signal), "ok");
   assert.equal(reads, 3);
   reads = 0;
-  await assert.rejects(readWithRetry({ async read() { throw new Error("failure-" + ++reads); } }, "thread/list", {}, "test-task", signal),
-    /test-task.*thread\/list.*3.*failure-3/);
+  await assert.rejects(
+    readWithRetry(
+      {
+        async read() {
+          throw new Error("failure-" + ++reads);
+        },
+      },
+      "thread/list",
+      {},
+      "test-task",
+      signal,
+    ),
+    /test-task.*thread\/list.*3.*failure-3/,
+  );
   assert.equal(reads, 3);
 });
 
 test("failed initialize is discarded and next call starts a fresh reader with bounded stderr diagnostics", async () => {
   let starts = 0;
-  const reader = new core.CodexReader("unused", { spawnProcess(_, __, options) {
-    const fail = starts++ === 0;
-    const body = fail
-      ? 'process.stderr.write("x".repeat(4000)+"TAIL", () => setTimeout(() => console.log(JSON.stringify({id:m.id,error:{message:"init refused"}})),40));'
-      : 'console.log(JSON.stringify({id:m.id,result:{ok:true}}));';
-    return spawn(process.execPath, ["-e", 'require("node:readline").createInterface({input:process.stdin}).on("line",l=>{const m=JSON.parse(l);if(m.id){'+body+'}});'], options);
-  } });
+  const reader = new core.CodexReader("unused", {
+    spawnProcess(_, __, options) {
+      const fail = starts++ === 0;
+      const body = fail
+        ? 'process.stderr.write("x".repeat(4000)+"TAIL", () => setTimeout(() => console.log(JSON.stringify({id:m.id,error:{message:"init refused"}})),40));'
+        : "console.log(JSON.stringify({id:m.id,result:{ok:true}}));";
+      return spawn(
+        process.execPath,
+        [
+          "-e",
+          'require("node:readline").createInterface({input:process.stdin}).on("line",l=>{const m=JSON.parse(l);if(m.id){' +
+            body +
+            "}});",
+        ],
+        options,
+      );
+    },
+  });
   try {
-    await assert.rejects(reader.read("thread/read", {}), err => /init refused/.test(err.message) && /TAIL/.test(err.message) && err.message.length < 1200);
+    await assert.rejects(
+      reader.read("thread/read", {}),
+      (err) => /init refused/.test(err.message) && /TAIL/.test(err.message) && err.message.length < 1200,
+    );
     assert.equal(reader.server, null);
     assert.deepEqual(await reader.read("thread/read", {}), { ok: true });
     assert.equal(starts, 2);
-  } finally { await reader.close(); }
+  } finally {
+    await reader.close();
+  }
 });
 
 test("packaged MCP summarizes latest tasks across named sessions and releases abandoned writers", async () => {
@@ -517,7 +769,9 @@ test("packaged MCP summarizes latest tasks across named sessions and releases ab
   assert.ifError(exited.error);
   assert.equal(exited.status, 0);
   const db = core.openDatabase(statePath);
-  const sessions = Object.fromEntries(["default", "docs", "worker", "idle", "review"].map(name => [name, randomUUID()]));
+  const sessions = Object.fromEntries(
+    ["default", "docs", "worker", "idle", "review"].map((name) => [name, randomUUID()]),
+  );
   for (const [name, thread] of Object.entries(sessions)) {
     core.saveBinding(db, "owner", name, thread, null, scratch, null, "cli");
   }
@@ -526,17 +780,41 @@ test("packaged MCP summarizes latest tasks across named sessions and releases ab
       approvals_json, writer_pid, detail, report)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  const add = (name, state, { owner = "owner", mode = "cli", fallback = 0,
-    approvals = null, writer = null, detail = null, report = null } = {}) => {
+  const add = (
+    name,
+    state,
+    { owner = "owner", mode = "cli", fallback = 0, approvals = null, writer = null, detail = null, report = null } = {},
+  ) => {
     const id = randomUUID();
-    insert.run(id, owner, name, scratch, sessions[name], state, mode, fallback,
-      approvals && JSON.stringify(approvals), writer, detail, report);
+    insert.run(
+      id,
+      owner,
+      name,
+      scratch,
+      sessions[name],
+      state,
+      mode,
+      fallback,
+      approvals && JSON.stringify(approvals),
+      writer,
+      detail,
+      report,
+    );
     return id;
   };
   const older = add("default", "reported");
-  const docs = add("docs", "reported", { mode: "app", fallback: 1, report: `AGY_SUMMARY_BEGIN\n${"核".repeat(180)}\nAGY_SUMMARY_END\nFull report` });
+  const docs = add("docs", "reported", {
+    mode: "app",
+    fallback: 1,
+    report: `AGY_SUMMARY_BEGIN\n${"核".repeat(180)}\nAGY_SUMMARY_END\nFull report`,
+  });
   const approvals = [{ type: "command" }, { type: "user_input" }];
-  const pending = add("default", "waiting_approval", { approvals, writer: process.pid, detail: "Waiting for review", report: "Ignore this report" });
+  const pending = add("default", "waiting_approval", {
+    approvals,
+    writer: process.pid,
+    detail: "Waiting for review",
+    report: "Ignore this report",
+  });
   const abandoned = add("worker", "waiting_user_input", { approvals, writer: exited.pid });
   add("default", "failed", { owner: "other-owner" });
 
@@ -555,7 +833,8 @@ test("packaged MCP summarizes latest tasks across named sessions and releases ab
   `;
   const client = new Client({ name: "session-overview-test", version: "1" });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
-  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  const invoke = (name, args) =>
+    client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
   const call = async (name, args) => {
     const result = await invoke(name, args);
     assert.ok(!result.isError, JSON.stringify(result.content));
@@ -580,23 +859,43 @@ test("packaged MCP summarizes latest tasks across named sessions and releases ab
 
     const status = await call("status", { session_name: "idle" });
     assert.equal(status.bindings.length, 5);
-    const latest = Object.fromEntries(status.bindings.map(binding => [binding.session_name, binding.latest_task]));
+    const latest = Object.fromEntries(status.bindings.map((binding) => [binding.session_name, binding.latest_task]));
     const stored = db.prepare("SELECT updated_at, writer_pid FROM tasks WHERE id = ?");
     assert.equal(status.state, "no_task");
     assert.equal(latest.idle, null);
-    assert.deepEqual(latest.default, { task_id: pending, state: "waiting_approval", updated_at: stored.get(pending).updated_at,
-      execution_mode: "cli", app_fallback: false, pending_approval_count: 2, detail: "Waiting for review" });
-    assert.deepEqual(latest.docs, { task_id: docs, state: "reported", updated_at: stored.get(docs).updated_at,
-      execution_mode: "app", app_fallback: true, pending_approval_count: 0, detail: "核".repeat(160) });
+    assert.deepEqual(latest.default, {
+      task_id: pending,
+      state: "waiting_approval",
+      updated_at: stored.get(pending).updated_at,
+      execution_mode: "cli",
+      app_fallback: false,
+      pending_approval_count: 2,
+      detail: "Waiting for review",
+    });
+    assert.deepEqual(latest.docs, {
+      task_id: docs,
+      state: "reported",
+      updated_at: stored.get(docs).updated_at,
+      execution_mode: "app",
+      app_fallback: true,
+      pending_approval_count: 0,
+      detail: "核".repeat(160),
+    });
     assert.equal(latest.worker.state, "dispatch_unknown");
     assert.equal(latest.worker.pending_approval_count, 0);
     assert.equal(stored.get(abandoned).writer_pid, null);
 
     const all = await call("list_tasks", { all_sessions: true, limit: 3 });
-    assert.deepEqual(all.tasks.map(task => task.task_id), [abandoned, pending, docs]);
+    assert.deepEqual(
+      all.tasks.map((task) => task.task_id),
+      [abandoned, pending, docs],
+    );
     assert.deepEqual(all.bindings, status.bindings);
     const single = await call("list_tasks", {});
-    assert.deepEqual(single.tasks.map(task => task.task_id), [pending, older]);
+    assert.deepEqual(
+      single.tasks.map((task) => task.task_id),
+      [pending, older],
+    );
     const conflicting = await invoke("list_tasks", { all_sessions: true, session_name: "default" });
     assert.equal(conflicting.isError, true);
     assert.match(conflicting.content[0].text, /all_sessions.*cannot be combined with session_name/);
@@ -606,7 +905,7 @@ test("packaged MCP summarizes latest tasks across named sessions and releases ab
   }
 });
 
-test("packaged MCP lists workspace Codex models and indexed threads with bounded, private output", async t => {
+test("packaged MCP lists workspace Codex models and indexed threads with bounded, private output", async (t) => {
   const workspace = path.join(scratch, "discovery workspace");
   mkdirSync(workspace);
   const thread = randomUUID();
@@ -691,45 +990,92 @@ test("packaged MCP lists workspace Codex models and indexed threads with bounded
   try {
     const tools = (await client.listTools()).tools;
     for (const name of [models, threads]) {
-      assert.deepEqual(tools.find(tool => tool.name === name)?.annotations, { readOnlyHint: true, openWorldHint: false });
+      assert.deepEqual(tools.find((tool) => tool.name === name)?.annotations, {
+        readOnlyHint: true,
+        openWorldHint: false,
+      });
     }
     const configured = { model_provider: "project-provider", model: "project-model", reasoning_effort: "high" };
     const compact = await invoke(models);
     const full = await invoke(models, { detail: "full" });
     const efforts = ["low", "medium", "high", "xhigh"];
     const expectedModels = Array.from({ length: 30 }, (_, index) => ({
-      id: "id-" + index, model: "project-model-" + index, display_name: "Project Model " + index,
-      is_default: index === 0, input_modalities: ["text", "image"], default_reasoning_effort: "medium",
-      supported_reasoning_efforts: efforts, default_service_tier: "priority", service_tiers: ["Priority"],
+      id: "id-" + index,
+      model: "project-model-" + index,
+      display_name: "Project Model " + index,
+      is_default: index === 0,
+      input_modalities: ["text", "image"],
+      default_reasoning_effort: "medium",
+      supported_reasoning_efforts: efforts,
+      default_service_tier: "priority",
+      service_tiers: ["Priority"],
     }));
-    assert.deepEqual(compact.structuredContent, { workspace, configured, next_cursor: "model-page", models: expectedModels });
-    assert.deepEqual(full.structuredContent, { workspace, configured, next_cursor: "model-page", models: expectedModels.map(model => ({
-      ...model,
-      supported_reasoning_efforts: efforts.map(reasoning_effort => ({ reasoning_effort, description: effortDescription })),
-      service_tiers: [{ id: "priority", name: "Priority", description: tierDescription }],
-    })) });
+    assert.deepEqual(compact.structuredContent, {
+      workspace,
+      configured,
+      next_cursor: "model-page",
+      models: expectedModels,
+    });
+    assert.deepEqual(full.structuredContent, {
+      workspace,
+      configured,
+      next_cursor: "model-page",
+      models: expectedModels.map((model) => ({
+        ...model,
+        supported_reasoning_efforts: efforts.map((reasoning_effort) => ({
+          reasoning_effort,
+          description: effortDescription,
+        })),
+        service_tiers: [{ id: "priority", name: "Priority", description: tierDescription }],
+      })),
+    });
     const compactBytes = Buffer.byteLength(JSON.stringify(compact));
     const fullBytes = Buffer.byteLength(JSON.stringify(full));
     assert.ok(compactBytes < fullBytes / 4);
     t.diagnostic(`30 models, MCP result bytes: compact=${compactBytes}, full=${fullBytes}`);
-    assert.deepEqual(await call(models, { limit: 100, cursor: "model-page", detail: "full" }),
-      { workspace, configured, models: [], next_cursor: null });
+    assert.deepEqual(await call(models, { limit: 100, cursor: "model-page", detail: "full" }), {
+      workspace,
+      configured,
+      models: [],
+      next_cursor: null,
+    });
     assert.deepEqual((await call(models)).configured, { model_provider: null, model: null, reasoning_effort: null });
     await expectError(models, {}, /config\/read.*workspace config unreadable/);
     await expectError(models, {}, /model\/list.*provider catalog unavailable/);
     await expectError(models, { limit: 101 }, /limit/);
 
-    assert.deepEqual(await call(threads), { workspace, next_cursor: "thread-page", threads: [{
-      thread_id: thread, name: "Title " + "文".repeat(113) + "…", updated_at: "2023-11-14T22:13:20.000Z",
-      source: "custom", thread_url: `codex://threads/${thread}`,
-    }] });
-    assert.deepEqual(await call(threads, { limit: 30, cursor: "thread-page" }), { workspace, next_cursor: null, threads: [{
-      thread_id: older, name: null, updated_at: "2023-11-14T22:13:19.000Z", source: "exec", thread_url: `codex://threads/${older}`,
-    }] });
+    assert.deepEqual(await call(threads), {
+      workspace,
+      next_cursor: "thread-page",
+      threads: [
+        {
+          thread_id: thread,
+          name: "Title " + "文".repeat(113) + "…",
+          updated_at: "2023-11-14T22:13:20.000Z",
+          source: "custom",
+          thread_url: `codex://threads/${thread}`,
+        },
+      ],
+    });
+    assert.deepEqual(await call(threads, { limit: 30, cursor: "thread-page" }), {
+      workspace,
+      next_cursor: null,
+      threads: [
+        {
+          thread_id: older,
+          name: null,
+          updated_at: "2023-11-14T22:13:19.000Z",
+          source: "exec",
+          thread_url: `codex://threads/${older}`,
+        },
+      ],
+    });
     await expectError(threads, { cwd: scratch }, /cwd/);
     await expectError(threads, { limit: 31 }, /limit/);
     await expectError(threads, { cursor: "no-index" }, /Codex state index.*state DB unavailable/);
-  } finally { await client.close(); }
+  } finally {
+    await client.close();
+  }
 });
 
 test("MCP ordinary submit rejects a binding mode change during the Codex lookup", async () => {
@@ -761,7 +1107,8 @@ test("MCP ordinary submit rejects a binding mode change during the Codex lookup"
     for (const args of [{}, { execution_mode: "app" }]) {
       db.prepare("UPDATE bindings SET execution_mode = 'app' WHERE owner = 'owner'").run();
       const result = await client.callTool({
-        name: "submit", arguments: { prompt: "Do not dispatch a stale mode", ...args },
+        name: "submit",
+        arguments: { prompt: "Do not dispatch a stale mode", ...args },
         _meta: { "antigravity.google/root_conversation_id": "owner" },
       });
       assert.equal(result.isError, true, JSON.stringify(result));
@@ -811,7 +1158,8 @@ test("MCP submit, resume, list, dismiss and watch use the original draft without
   const client = new Client({ name: "bridge-test", version: "1" });
   const transport = new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root });
   await client.connect(transport);
-  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  const invoke = (name, args) =>
+    client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
   const call = async (name, args) => {
     const response = await invoke(name, args);
     assert.ok(!response.isError, JSON.stringify(response.content));
@@ -865,95 +1213,121 @@ test("MCP submit, resume, list, dismiss and watch use the original draft without
     const recovered = await call("resume_draft", { task_id: slow.task_id });
     assert.equal(recovered.task_id, slow.task_id);
     assert.equal(recovered.state, "awaiting_send");
-  } finally { await client.close(); }
-});
-
-test("App draft watches time out before Send and continue through execution after Send", { timeout: 20_000 }, async () => {
-  const stateRoot = path.join(scratch, "draft-watch");
-  mkdirSync(stateRoot);
-  const statePath = path.join(stateRoot, "bridge.sqlite");
-  const sentPath = path.join(stateRoot, "sent");
-  const draftThread = randomUUID();
-  const queuedThread = randomUUID();
-  const db = core.openDatabase(statePath);
-  try { core.saveBinding(db, "owner", "queued", queuedThread, null, stateRoot, null, "app"); }
-  finally { db.close(); }
-
-  function fixture() {
-    const { existsSync } = require("node:fs");
-    const { setTimeout: delay } = require("node:timers/promises");
-    const core = require("./core.cjs");
-    const { stateRoot, statePath, sentPath, draftThread, queuedThread } = JSON.parse(process.argv[1]);
-    const prompts = new Map();
-    const polled = new Set();
-    core.startDesktop = async uri => prompts.set(draftThread, new URL(uri).searchParams.get("prompt"));
-    core.queueTask = async (_codex, _cwd, threadId, message) => prompts.set(threadId, message);
-    core.CodexReader = class {
-      async close() {}
-      async read(method, params) {
-        if (method === "thread/read") return { thread: { id: params.threadId, cwd: stateRoot } };
-        if (method === "thread/list") {
-          if (!existsSync(sentPath)) {
-            await delay(3000);
-            return { data: [] };
-          }
-          return { data: [{ id: draftThread, preview: prompts.get(draftThread) }] };
-        }
-        if (method !== "thread/turns/list") throw new Error("Unexpected history request " + method);
-        const { threadId, itemsView } = params;
-        const firstPoll = !polled.has(threadId);
-        if (itemsView === "full") polled.add(threadId);
-        if (firstPoll && threadId === queuedThread) return { data: [] };
-        const items = [{ type: "userMessage", content: [{ type: "text", text: prompts.get(threadId) }] }];
-        if (!firstPoll) items.push({ type: "agentMessage", phase: "final_answer", text: "Finished " + threadId });
-        return { data: [{
-          id: threadId + "-turn", status: firstPoll ? "inProgress" : "completed", items,
-          ...(!firstPoll && { completedAt: 123 }),
-        }] };
-      }
-    };
-    process.env.AGY_BRIDGE_DRAFT_WATCH_MS = "200";
-    process.argv = ["node", "mcp", stateRoot, statePath, "unused"];
-    require("./mcp.cjs");
+  } finally {
+    await client.close();
   }
-
-  const client = new Client({ name: "draft-watch-test", version: "1" });
-  const args = JSON.stringify({ stateRoot, statePath, sentPath, draftThread, queuedThread });
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", `(${fixture})()`, args], cwd: root }));
-  const call = async (name, args) => {
-    const result = await client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
-    assert.ok(!result.isError, JSON.stringify(result.content));
-    return result.structuredContent ?? JSON.parse(result.content[0].text);
-  };
-  try {
-    const draft = await call("submit", { prompt: "Send this draft" });
-    assert.equal(draft.state, "awaiting_send");
-    const draftArgs = { task_id: draft.task_id };
-    const started = performance.now();
-    const unsent = await call("watch", draftArgs);
-    assert.equal(unsent.state, "awaiting_send");
-    assert.equal(unsent.watch_state, "awaiting_send");
-    assert.equal(unsent.thread_id, null);
-    assert.match(unsent.detail, /click Send/);
-    assert.ok(performance.now() - started < 2000, "The draft watch should finish before the slow history request.");
-
-    const queued = await call("submit", { prompt: "Watch a queued task", session_name: "queued" });
-    assert.equal(queued.state, "queued");
-    writeFileSync(sentPath, "");
-    const [sent, finishedQueue] = await Promise.all([
-      call("watch", draftArgs),
-      call("watch", { task_id: queued.task_id }),
-    ]);
-    for (const [result, threadId] of [[sent, draftThread], [finishedQueue, queuedThread]]) {
-      assert.equal(result.state, "reported");
-      assert.equal(result.thread_id, threadId);
-      assert.equal(result.report, "Finished " + threadId);
-      assert.equal(result.watch_state, undefined);
-    }
-  } finally { await client.close(); }
 });
 
-test("App draft specs preserve full text, resume the same path and recover history by marker", async t => {
+test(
+  "App draft watches time out before Send and continue through execution after Send",
+  { timeout: 20_000 },
+  async () => {
+    const stateRoot = path.join(scratch, "draft-watch");
+    mkdirSync(stateRoot);
+    const statePath = path.join(stateRoot, "bridge.sqlite");
+    const sentPath = path.join(stateRoot, "sent");
+    const draftThread = randomUUID();
+    const queuedThread = randomUUID();
+    const db = core.openDatabase(statePath);
+    try {
+      core.saveBinding(db, "owner", "queued", queuedThread, null, stateRoot, null, "app");
+    } finally {
+      db.close();
+    }
+
+    function fixture(require) {
+      const { existsSync } = require("node:fs");
+      const { setTimeout: delay } = require("node:timers/promises");
+      const core = require("./core.cjs");
+      const { stateRoot, statePath, sentPath, draftThread, queuedThread } = JSON.parse(process.argv[1]);
+      const prompts = new Map();
+      const polled = new Set();
+      core.startDesktop = async (uri) => prompts.set(draftThread, new URL(uri).searchParams.get("prompt"));
+      core.queueTask = async (_codex, _cwd, threadId, message) => prompts.set(threadId, message);
+      core.CodexReader = class {
+        async close() {}
+        async read(method, params) {
+          if (method === "thread/read") return { thread: { id: params.threadId, cwd: stateRoot } };
+          if (method === "thread/list") {
+            if (!existsSync(sentPath)) {
+              await delay(3000);
+              return { data: [] };
+            }
+            return { data: [{ id: draftThread, preview: prompts.get(draftThread) }] };
+          }
+          if (method !== "thread/turns/list") throw new Error("Unexpected history request " + method);
+          const { threadId, itemsView } = params;
+          const firstPoll = !polled.has(threadId);
+          if (itemsView === "full") polled.add(threadId);
+          if (firstPoll && threadId === queuedThread) return { data: [] };
+          const items = [{ type: "userMessage", content: [{ type: "text", text: prompts.get(threadId) }] }];
+          if (!firstPoll) items.push({ type: "agentMessage", phase: "final_answer", text: "Finished " + threadId });
+          return {
+            data: [
+              {
+                id: threadId + "-turn",
+                status: firstPoll ? "inProgress" : "completed",
+                items,
+                ...(!firstPoll && { completedAt: 123 }),
+              },
+            ],
+          };
+        }
+      };
+      process.env.AGY_BRIDGE_DRAFT_WATCH_MS = "200";
+      process.argv = ["node", "mcp", stateRoot, statePath, "unused"];
+      require("./mcp.cjs");
+    }
+
+    const client = new Client({ name: "draft-watch-test", version: "1" });
+    const args = JSON.stringify({ stateRoot, statePath, sentPath, draftThread, queuedThread });
+    await client.connect(
+      new StdioClientTransport({ command: process.execPath, args: ["-e", `(${fixture})(require)`, args], cwd: root }),
+    );
+    const call = async (name, args) => {
+      const result = await client.callTool({
+        name,
+        arguments: args,
+        _meta: { "antigravity.google/root_conversation_id": "owner" },
+      });
+      assert.ok(!result.isError, JSON.stringify(result.content));
+      return result.structuredContent ?? JSON.parse(result.content[0].text);
+    };
+    try {
+      const draft = await call("submit", { prompt: "Send this draft" });
+      assert.equal(draft.state, "awaiting_send");
+      const draftArgs = { task_id: draft.task_id };
+      const started = performance.now();
+      const unsent = await call("watch", draftArgs);
+      assert.equal(unsent.state, "awaiting_send");
+      assert.equal(unsent.watch_state, "awaiting_send");
+      assert.equal(unsent.thread_id, null);
+      assert.match(unsent.detail, /click Send/);
+      assert.ok(performance.now() - started < 2000, "The draft watch should finish before the slow history request.");
+
+      const queued = await call("submit", { prompt: "Watch a queued task", session_name: "queued" });
+      assert.equal(queued.state, "queued");
+      writeFileSync(sentPath, "");
+      const [sent, finishedQueue] = await Promise.all([
+        call("watch", draftArgs),
+        call("watch", { task_id: queued.task_id }),
+      ]);
+      for (const [result, threadId] of [
+        [sent, draftThread],
+        [finishedQueue, queuedThread],
+      ]) {
+        assert.equal(result.state, "reported");
+        assert.equal(result.thread_id, threadId);
+        assert.equal(result.report, "Finished " + threadId);
+        assert.equal(result.watch_state, undefined);
+      }
+    } finally {
+      await client.close();
+    }
+  },
+);
+
+test("App draft specs preserve full text, resume the same path and recover history by marker", async (t) => {
   const stateRoot = path.join(scratch, "draft spec state");
   const statePath = path.join(stateRoot, "bridge.sqlite");
   const workspace = path.join(scratch, "项目 草稿");
@@ -961,11 +1335,24 @@ test("App draft specs preserve full text, resume the same path and recover histo
   const historyPath = path.join(stateRoot, "sent.json");
   mkdirSync(stateRoot);
   mkdirSync(workspace);
-  const git = (...args) => execFileSync("git", ["-c", `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`, ...args], {
-    cwd: workspace, stdio: ["ignore", "pipe", "pipe"],
-  });
+  const git = (...args) =>
+    execFileSync("git", ["-c", `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`, ...args], {
+      cwd: workspace,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
   git("init", "--template=", "-b", "main");
-  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "fixture");
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "-c",
+    "commit.gpgSign=false",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "fixture",
+  );
 
   const body = "审核项目启动流程。核对验证结果。\n\n" + "规".repeat(2300) + "\r\n核对末尾。";
   const program = `
@@ -1007,13 +1394,18 @@ test("App draft specs preserve full text, resume the same path and recover histo
   `;
   const client = new Client({ name: "draft-spec-test", version: "1" });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
-  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  const invoke = (name, args) =>
+    client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
   const call = async (name, args) => {
     const result = await invoke(name, args);
     assert.ok(!result.isError, JSON.stringify(result.content));
     return result.structuredContent ?? JSON.parse(result.content[0].text);
   };
-  const opened = () => readFileSync(opensPath, "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+  const opened = () =>
+    readFileSync(opensPath, "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
   const compose = (id, text) => `[AGY Codex task: ${id}]\n\n${text}${receiptInstruction}`;
   const makeUri = (directory, prompt) => "codex://threads/new?" + new URLSearchParams({ path: directory, prompt });
   const tag = randomUUID();
@@ -1036,17 +1428,29 @@ test("App draft specs preserve full text, resume the same path and recover histo
     const rawLength = makeUri(first.workspace, compose(draft.task_id, body)).length;
     assert.ok(rawLength > 20_000 && first.uri.length <= 20_000);
     assert.equal(first.workspace, draft.worktree.path);
-    assert.match(first.prompt, new RegExp(`^\\[AGY Codex task: ${draft.task_id}\\]\\n\\n审核项目启动流程。 核对验证结果。`));
-    assert.ok(first.prompt.includes(`\n\nRead the full specification file below and follow its instructions.\n${file}`));
+    assert.match(
+      first.prompt,
+      new RegExp(`^\\[AGY Codex task: ${draft.task_id}\\]\\n\\n审核项目启动流程。 核对验证结果。`),
+    );
+    assert.ok(
+      first.prompt.includes(`\n\nRead the full specification file below and follow its instructions.\n${file}`),
+    );
     assert.ok(first.prompt.endsWith(receiptInstruction));
     assert.equal(path.dirname(path.dirname(file)), path.join(stateRoot, "draft-specs"));
     assert.match(path.basename(path.dirname(file)), /^项目 草稿-agy-isolated-[a-f0-9]{1,8}-[a-f0-9]{6}$/);
     const date = new Date(draft.created_at).toISOString().slice(0, 10);
     assert.equal(path.basename(file), `${date}_${session_name}_${draft.task_id.slice(0, 8)}.md`);
     const spec = readReportFile(file);
-    assert.deepEqual(spec.metadata, { task_id: draft.task_id, session_name, workspace: first.workspace, created_at: draft.created_at });
+    assert.deepEqual(spec.metadata, {
+      task_id: draft.task_id,
+      session_name,
+      workspace: first.workspace,
+      created_at: draft.created_at,
+    });
     assert.equal(spec.body, body);
-    t.diagnostic(`Chinese draft URL ${rawLength} -> ${first.uri.length} characters; boundary inline URL=${opened()[0].uri.length}`);
+    t.diagnostic(
+      `Chinese draft URL ${rawLength} -> ${first.uri.length} characters; boundary inline URL=${opened()[0].uri.length}`,
+    );
 
     const args = { task_id: draft.task_id, session_name };
     const before = statSync(file, { bigint: true });
@@ -1073,7 +1477,10 @@ test("App draft specs preserve full text, resume the same path and recover histo
     const state = new DatabaseSync(statePath);
     try {
       const setDetail = state.prepare("UPDATE tasks SET detail = ? WHERE id = ?");
-      for (const detail of [ambiguousTaskMatchDetail, "多条 Codex 会话包含同一任务标记，无法唯一匹配。请核对会话后绑定。"]) {
+      for (const detail of [
+        ambiguousTaskMatchDetail,
+        "多条 Codex 会话包含同一任务标记，无法唯一匹配。请核对会话后绑定。",
+      ]) {
         setDetail.run(detail, draft.task_id);
         const ambiguous = await invoke("resume_draft", args);
         assert.ok(ambiguous.isError);
@@ -1081,7 +1488,9 @@ test("App draft specs preserve full text, resume the same path and recover histo
         assert.equal(opened().length, openedBefore);
       }
       setDetail.run(null, draft.task_id);
-    } finally { state.close(); }
+    } finally {
+      state.close();
+    }
 
     const over = await call("submit", { prompt: inline + "x", session_name: "over-boundary" });
     assert.equal(over.state, "awaiting_send");
@@ -1097,7 +1506,9 @@ test("App draft specs preserve full text, resume the same path and recover histo
     assert.equal(accepted.turn_id, "finished-turn");
     assert.equal(accepted.report, "Spec accepted.");
     assert.equal(existsSync(file), true);
-  } finally { await client.close(); }
+  } finally {
+    await client.close();
+  }
 });
 
 test("startup prunes only old confirmed draft specs and preserves reserved collision paths", async () => {
@@ -1108,11 +1519,17 @@ test("startup prunes only old confirmed draft specs and preserves reserved colli
   const body = "保留正文。" + "规".repeat(2000);
   const old = new Date(Date.now() - 31 * 86400000);
   const uri = (workspace, prompt) => "codex://threads/new?" + new URLSearchParams({ path: workspace, prompt });
-  const get = id => db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+  const get = (id) => db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
   const prepare = (id, owner, workspace, session) => {
-    db.prepare(`INSERT INTO tasks (id, owner, workspace, session_name, state, draft_prompt)
-      VALUES (?, ?, ?, ?, 'awaiting_send', ?)`).run(id, owner, workspace, session, encodeDraftSpec(body));
-    db.prepare("UPDATE tasks SET created_at = ?, updated_at = ? WHERE id = ?").run(old.toISOString(), old.toISOString(), id);
+    db.prepare(
+      `INSERT INTO tasks (id, owner, workspace, session_name, state, draft_prompt)
+      VALUES (?, ?, ?, ?, 'awaiting_send', ?)`,
+    ).run(id, owner, workspace, session, encodeDraftSpec(body));
+    db.prepare("UPDATE tasks SET created_at = ?, updated_at = ? WHERE id = ?").run(
+      old.toISOString(),
+      old.toISOString(),
+      id,
+    );
     core.saveBinding(db, owner, session, null, id, workspace, null);
     return publish(id).draft_spec_file;
   };
@@ -1121,10 +1538,20 @@ test("startup prunes only old confirmed draft specs and preserves reserved colli
     return materializeDraftSpec(db, stateRoot, task, decodeDraftSpec(task.draft_prompt), uri);
   }
   const states = [
-    ["reported", "reported", true], ["no-report", "no_report", true], ["failed", "failed", true],
-    ["interrupted", "interrupted", true], ["awaiting", "awaiting_send"], ["unknown", "dispatch_unknown"],
-    ["dismissed", "dismissed"], ["running", "running"], ["dispatching", "dispatching"], ["recent", "reported"],
-    ["writer", "reported"], ["orphan", null], ["linked", null], ["metadata-mismatch", "reported"],
+    ["reported", "reported", true],
+    ["no-report", "no_report", true],
+    ["failed", "failed", true],
+    ["interrupted", "interrupted", true],
+    ["awaiting", "awaiting_send"],
+    ["unknown", "dispatch_unknown"],
+    ["dismissed", "dismissed"],
+    ["running", "running"],
+    ["dispatching", "dispatching"],
+    ["recent", "reported"],
+    ["writer", "reported"],
+    ["orphan", null],
+    ["linked", null],
+    ["metadata-mismatch", "reported"],
   ];
   const fixtures = new Map();
   try {
@@ -1147,7 +1574,11 @@ test("startup prunes only old confirmed draft specs and preserves reserved colli
       utimesSync(file, old, old);
       if (!state) db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
       else {
-        db.prepare("UPDATE tasks SET state = ?, writer_pid = ? WHERE id = ?").run(state, name === "writer" ? process.pid : null, id);
+        db.prepare("UPDATE tasks SET state = ?, writer_pid = ? WHERE id = ?").run(
+          state,
+          name === "writer" ? process.pid : null,
+          id,
+        );
         if (name !== "recent") db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(old.toISOString(), id);
       }
       if (name === "metadata-mismatch") {
@@ -1157,12 +1588,17 @@ test("startup prunes only old confirmed draft specs and preserves reserved colli
       }
       fixtures.set(name, { file, expired });
     }
-  } finally { db.close(); }
+  } finally {
+    db.close();
+  }
 
   const recentDirectory = path.dirname(fixtures.get("recent").file);
   const note = path.join(recentDirectory, "user-note.md");
   writeFileSync(note, "keep me");
-  const link = path.join(recentDirectory, path.basename(fixtures.get("recent").file).replace(/_[a-f0-9]{8}\.md$/, "_abcdef12.md"));
+  const link = path.join(
+    recentDirectory,
+    path.basename(fixtures.get("recent").file).replace(/_[a-f0-9]{8}\.md$/, "_abcdef12.md"),
+  );
   symlinkSync(path.dirname(fixtures.get("orphan").file), link, process.platform === "win32" ? "junction" : "dir");
   const linked = fixtures.get("linked");
   const linkedBucket = path.dirname(linked.file);
@@ -1260,10 +1696,13 @@ test("MCP submit keeps CLI bindings and handles unreadable or occupied chats", a
   let client;
   async function connect(...args) {
     client = new Client({ name: "submit-modes-test", version: "1" });
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program, ...args], cwd: root }));
+    await client.connect(
+      new StdioClientTransport({ command: process.execPath, args: ["-e", program, ...args], cwd: root }),
+    );
   }
   await connect();
-  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  const invoke = (name, args) =>
+    client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
   const call = async (name, args) => {
     const response = await invoke(name, args);
     assert.ok(!response.isError, JSON.stringify(response.content));
@@ -1292,7 +1731,10 @@ test("MCP submit keeps CLI bindings and handles unreadable or occupied chats", a
 
     const rejected = await invoke("submit", { session_name: "recoverable", prompt: "App task" });
     assert.equal(rejected.isError, true);
-    assert.match(rejected.content[0].text, /Task not dispatched.*thread\/read: thread not loaded.*Open the chat in Codex App and retry/);
+    assert.match(
+      rejected.content[0].text,
+      /Task not dispatched.*thread\/read: thread not loaded.*Open the chat in Codex App and retry/,
+    );
     assert.deepEqual((await call("list_tasks", { session_name: "recoverable" })).tasks, []);
     await verifyDirect("recoverable", direct);
     const newChat = await submit("recoverable", { new_chat: true });
@@ -1310,8 +1752,15 @@ test("MCP submit keeps CLI bindings and handles unreadable or occupied chats", a
       assert.equal(protectedTask.state, "dispatch_failed");
       assert.equal(protectedTask.execution_mode, "cli");
       assert.equal(protectedTask.app_fallback, false);
-      assert.match(protectedTask.detail, /Another process is using this Codex chat.*App queue did not receive this task.*execution_mode: "app"/);
-      assert.equal((await call("list_tasks", { session_name: "locked" })).bindings.find(item => item.session_name === "locked").execution_mode, "cli");
+      assert.match(
+        protectedTask.detail,
+        /Another process is using this Codex chat.*App queue did not receive this task.*execution_mode: "app"/,
+      );
+      assert.equal(
+        (await call("list_tasks", { session_name: "locked" })).bindings.find((item) => item.session_name === "locked")
+          .execution_mode,
+        "cli",
+      );
     }
 
     const fallback = await submit("locked");
@@ -1338,20 +1787,25 @@ test("MCP submit keeps CLI bindings and handles unreadable or occupied chats", a
     assert.equal((await call("watch", { task_id: newDirect.task_id })).state, "no_report");
     liveTask = await submit("cli", { prompt: "hold for shutdown" });
     assert.equal(liveTask.state, "running");
-  } finally { await client.close(); }
+  } finally {
+    await client.close();
+  }
   const shutdownDb = core.openDatabase(statePath);
   try {
     const task = shutdownDb.prepare("SELECT state, writer_pid FROM tasks WHERE id = ?").get(liveTask.task_id);
     assert.equal(task.state, "interrupted");
     assert.equal(task.writer_pid, null);
-  } finally { shutdownDb.close(); }
+  } finally {
+    shutdownDb.close();
+  }
 });
 
 test("MCP submit binds and dispatches once without replacing other bindings or drafts", async () => {
   const statePath = path.join(scratch, "submit-bind.sqlite");
   const readsPath = path.join(scratch, "submit-bind-reads.txt");
-  const threads = Object.fromEntries(["app", "cli", "rejected", "unknown", "unavailable", "raced", "busy"]
-    .map(name => [name, randomUUID()]));
+  const threads = Object.fromEntries(
+    ["app", "cli", "rejected", "unknown", "unavailable", "raced", "busy"].map((name) => [name, randomUUID()]),
+  );
   const db = core.openDatabase(statePath);
   core.saveBinding(db, "owner", "cli", threads.cli, null, scratch, null, "cli");
   const busy = insertTask(db, "running", "other-owner", threads.busy);
@@ -1418,14 +1872,16 @@ test("MCP submit binds and dispatches once without replacing other bindings or d
   `;
   const client = new Client({ name: "submit-bind-test", version: "1" });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
-  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  const invoke = (name, args) =>
+    client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
   const call = async (name, args) => {
     const result = await invoke(name, args);
     assert.ok(!result.isError, JSON.stringify(result.content));
     return JSON.parse(result.content[0].text);
   };
-  const bindAndSubmit = (session_name, bind_session, options) => call("submit", { prompt: "task", session_name, bind_session, ...options });
-  const binding = name => core.getBinding(db, "owner", name);
+  const bindAndSubmit = (session_name, bind_session, options) =>
+    call("submit", { prompt: "task", session_name, bind_session, ...options });
+  const binding = (name) => core.getBinding(db, "owner", name);
   const expectRejected = async (slot, thread, options, pattern) => {
     const rejected = await invoke("submit", { prompt: "task", session_name: slot, bind_session: thread, ...options });
     assert.equal(rejected.isError, true);
@@ -1493,59 +1949,77 @@ test("dispatches and cleans workspace attachments across App, CLI and linked wor
   const internalFile = path.join(workspace, "inside.txt");
   const externalImage = path.join(scratch, "outside.png");
   const externalFile = path.join(scratch, "outside.txt");
-  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+x0YQAAAAASUVORK5CYII=", "base64");
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+x0YQAAAAASUVORK5CYII=",
+    "base64",
+  );
   writeFileSync(internalImage, png);
   writeFileSync(externalImage, png);
   writeFileSync(internalFile, "inside");
   writeFileSync(externalFile, "outside");
-  const git = (cwd, ...args) => execFileSync("git", [
-    "-c", `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`, ...args,
-  ], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const git = (cwd, ...args) =>
+    execFileSync("git", ["-c", `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`, ...args], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
   git(workspace, "init", "--template=", "-b", "main");
   git(workspace, "add", "--", "inside.png", "inside.txt");
-  git(workspace, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
-    "commit", "-m", "attachment fixture");
+  git(
+    workspace,
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "-c",
+    "commit.gpgSign=false",
+    "commit",
+    "-m",
+    "attachment fixture",
+  );
   const exclude = path.resolve(workspace, git(workspace, "rev-parse", "--git-path", "info/exclude"));
   mkdirSync(path.dirname(exclude), { recursive: true });
   writeFileSync(exclude, "# keep this rule\r\n/keep.txt");
-  const targets = Object.fromEntries(["app", "native", "busy-image", "busy-file"].map(name => [name, randomUUID()]));
+  const targets = Object.fromEntries(["app", "native", "busy-image", "busy-file"].map((name) => [name, randomUUID()]));
   const db = core.openDatabase(statePath);
   for (const [session, thread] of Object.entries(targets)) {
     core.saveBinding(db, "owner", session, thread, null, workspace, null, session === "app" ? "app" : "cli");
   }
 
-  function fakeCodex() {
+  function fakeCodex(require) {
     const { eventsPath, targets } = JSON.parse(process.argv[1]);
-    const send = message => console.log(JSON.stringify(message));
-    require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
-      const { id, method, params } = JSON.parse(line);
-      if (method === "initialized") return;
-      if (method === "initialize") return send({ id, result: {} });
-      if (method === "thread/resume") {
-        if ([targets["busy-file"], targets["busy-image"]].includes(params.threadId)) {
-          return send({ id, error: { code: -32600, message: "thread already has an active writer" } });
+    const send = (message) => console.log(JSON.stringify(message));
+    require("node:readline")
+      .createInterface({ input: process.stdin })
+      .on("line", (line) => {
+        const { id, method, params } = JSON.parse(line);
+        if (method === "initialized") return;
+        if (method === "initialize") return send({ id, result: {} });
+        if (method === "thread/resume") {
+          if ([targets["busy-file"], targets["busy-image"]].includes(params.threadId)) {
+            return send({ id, error: { code: -32600, message: "thread already has an active writer" } });
+          }
+          return send({ id, result: { thread: { id: params.threadId } } });
         }
-        return send({ id, result: { thread: { id: params.threadId } } });
-      }
-      if (method !== "turn/start") throw new Error("Unexpected CLI method " + method);
-      require("node:fs").appendFileSync(eventsPath, JSON.stringify({ kind: "turn", input: params.input }) + "\n");
-      const turn = { id: "fixture-turn", status: "completed", items: [] };
-      send({ method: "turn/started", params: { threadId: params.threadId, turn } });
-      send({ id, result: { turn } });
-      send({ method: "turn/completed", params: { threadId: params.threadId, turn } });
-    });
+        if (method !== "turn/start") throw new Error("Unexpected CLI method " + method);
+        require("node:fs").appendFileSync(eventsPath, JSON.stringify({ kind: "turn", input: params.input }) + "\n");
+        const turn = { id: "fixture-turn", status: "completed", items: [] };
+        send({ method: "turn/started", params: { threadId: params.threadId, turn } });
+        send({ id, result: { turn } });
+        send({ method: "turn/completed", params: { threadId: params.threadId, turn } });
+      });
   }
-  function fakeBridge() {
+  function fakeBridge(require) {
     const args = process.argv[1];
     const { workspace, statePath, eventsPath } = JSON.parse(args);
     const core = require("./core.cjs");
     const childProcess = require("node:child_process");
     const spawn = childProcess.spawn;
     const script = process.argv[2];
-    childProcess.spawn = (exe, command, options) => exe === "attachment-mock"
-      ? spawn(process.execPath, ["-e", script, args], options) : spawn(exe, command, options);
-    const record = event => require("node:fs").appendFileSync(eventsPath, JSON.stringify(event) + "\n");
-    core.startDesktop = async uri => {
+    childProcess.spawn = (exe, command, options) =>
+      exe === "attachment-mock" ? spawn(process.execPath, ["-e", script, args], options) : spawn(exe, command, options);
+    const record = (event) => require("node:fs").appendFileSync(eventsPath, JSON.stringify(event) + "\n");
+    core.startDesktop = async (uri) => {
       const url = new URL(uri);
       const prompt = url.searchParams.get("prompt");
       if (prompt.includes("opener fails")) throw new Error("fixture opener fails");
@@ -1566,14 +2040,18 @@ test("dispatches and cleans workspace attachments across App, CLI and linked wor
   const connect = async () => {
     const client = new Client({ name: "attachment-test", version: "1" });
     const fixture = JSON.stringify({ workspace, statePath, targets, eventsPath });
-    await client.connect(new StdioClientTransport({
-      command: process.execPath, cwd: root,
-      args: ["-e", `(${fakeBridge})()`, fixture, `(${fakeCodex})()`],
-    }));
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        cwd: root,
+        args: ["-e", `(${fakeBridge})(require)`, fixture, `(${fakeCodex})(require)`],
+      }),
+    );
     return client;
   };
   let client = await connect();
-  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  const invoke = (name, args) =>
+    client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
   const call = async (name, args) => {
     const result = await invoke(name, args);
     assert.ok(!result.isError, JSON.stringify(result.content));
@@ -1581,8 +2059,12 @@ test("dispatches and cleans workspace attachments across App, CLI and linked wor
   };
   const lastEvent = () => JSON.parse(readFileSync(eventsPath, "utf8").trimEnd().split("\n").at(-1));
   const section = ".agydex-attachments";
-  const staged = task => path.join(task.workspace, section, task.task_id);
-  const refs = text => text.split("\n").filter(line => line.startsWith('- "')).map(line => JSON.parse(line.slice(2)));
+  const staged = (task) => path.join(task.workspace, section, task.task_id);
+  const refs = (text) =>
+    text
+      .split("\n")
+      .filter((line) => line.startsWith('- "'))
+      .map((line) => JSON.parse(line.slice(2)));
   const external = { image_paths: [externalImage], file_paths: [externalFile] };
   const checkCopies = (task, image, file) => {
     assert.equal(path.dirname(image), staged(task));
@@ -1593,7 +2075,10 @@ test("dispatches and cleans workspace attachments across App, CLI and linked wor
   try {
     const imagePaths = Array(10).fill(internalImage);
     const filePaths = [...Array(9).fill(internalFile), internalImage];
-    for (const [param, paths] of [["image_paths", imagePaths], ["file_paths", filePaths]]) {
+    for (const [param, paths] of [
+      ["image_paths", imagePaths],
+      ["file_paths", filePaths],
+    ]) {
       const oversized = await invoke("submit", { prompt: "too many attachments", [param]: [...paths, paths[0]] });
       assert.equal(oversized.isError, true);
       assert.match(oversized.content[0].text, new RegExp(param));
@@ -1617,7 +2102,12 @@ test("dispatches and cleans workspace attachments across App, CLI and linked wor
     assert.equal(failure.state, "dispatch_failed");
     assert.equal(existsSync(path.join(workspace, section)), false);
 
-    const isolated = await call("submit", { prompt: "规".repeat(2500), session_name: "isolated", worktree: true, ...external });
+    const isolated = await call("submit", {
+      prompt: "规".repeat(2500),
+      session_name: "isolated",
+      worktree: true,
+      ...external,
+    });
     assert.equal(isolated.state, "awaiting_send");
     assert.notEqual(isolated.workspace, workspace);
     const initialUri = lastEvent().uri;
@@ -1633,8 +2123,12 @@ test("dispatches and cleans workspace attachments across App, CLI and linked wor
     assert.equal(existsSync(path.join(isolated.workspace, section)), false);
     assert.equal(git(isolated.workspace, "status", "--porcelain", "--ignored=matching"), "");
 
-    const app = await call("submit", { prompt: "queue", session_name: "app",
-      image_paths: [internalImage, externalImage], file_paths: [internalFile, externalFile] });
+    const app = await call("submit", {
+      prompt: "queue",
+      session_name: "app",
+      image_paths: [internalImage, externalImage],
+      file_paths: [internalFile, externalFile],
+    });
     assert.equal(app.state, "queued");
     assert.equal(lastEvent().threadId, targets.app);
     const [originalImage, stagedImage, originalFile, stagedFile] = refs(lastEvent().prompt);
@@ -1658,13 +2152,20 @@ test("dispatches and cleans workspace attachments across App, CLI and linked wor
     assert.match(protectedImage.detail, /confirm switching.*images sent as workspace paths/);
     assert.equal(existsSync(staged(protectedImage)), false);
     assert.equal(lastEvent().kind, "turn");
-    const fallback = await call("submit", { prompt: "ordinary file fallback", session_name: "busy-file", file_paths: [externalFile] });
+    const fallback = await call("submit", {
+      prompt: "ordinary file fallback",
+      session_name: "busy-file",
+      file_paths: [externalFile],
+    });
     assert.equal(fallback.state, "queued");
     assert.equal(fallback.app_fallback, true);
     assert.equal(lastEvent().threadId, targets["busy-file"]);
     assert.equal(path.dirname(refs(lastEvent().prompt)[0]), staged(fallback));
 
-    const age = id => db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(new Date(Date.now() - 31 * 86400000).toISOString(), id);
+    const age = (id) =>
+      db
+        .prepare("UPDATE tasks SET updated_at = ? WHERE id = ?")
+        .run(new Date(Date.now() - 31 * 86400000).toISOString(), id);
     db.prepare("UPDATE tasks SET state = 'reported' WHERE id = ?").run(app.task_id);
     age(app.task_id);
     age(fallback.task_id);
@@ -1688,7 +2189,13 @@ test("packaged MCP submits CLI overrides and native images with admission safegu
   mkdirSync(boundWorkspace);
   const image = path.join(scratch, "attachment.png");
   const invalidImage = path.join(scratch, "invalid.png");
-  writeFileSync(image, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+x0YQAAAAASUVORK5CYII=", "base64"));
+  writeFileSync(
+    image,
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+x0YQAAAAASUVORK5CYII=",
+      "base64",
+    ),
+  );
   writeFileSync(invalidImage, "plain text");
   const existing = randomUUID();
   const locked = randomUUID();
@@ -1772,7 +2279,8 @@ test("packaged MCP submits CLI overrides and native images with admission safegu
   `;
   const client = new Client({ name: "direct-admission-test", version: "1" });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
-  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  const invoke = (name, args) =>
+    client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
   async function watch(task) {
     const result = await invoke("watch", { session_name: task.session_name, task_id: task.task_id });
     return JSON.parse(result.content[0].text);
@@ -1791,22 +2299,43 @@ test("packaged MCP submits CLI overrides and native images with admission safegu
     await submit({ session_name: "existing", effort: "thread-only" }, /Task not dispatched.*persist_thread_settings/);
     await submit({ execution_mode: "app", model: "workspace-model" }, /App mode.*cli/);
     await submit({ image_paths: [invalidImage] }, /Task not dispatched.*file header/);
-    assert.match((await submit({ model: "missing-model" })).detail, /CLI task not dispatched.*Model missing-model was not found/);
-    assert.match((await submit({ model: "workspace-model", effort: "thread-only" })).detail, /CLI task not dispatched.*does not support reasoning effort/);
+    assert.match(
+      (await submit({ model: "missing-model" })).detail,
+      /CLI task not dispatched.*Model missing-model was not found/,
+    );
+    assert.match(
+      (await submit({ model: "workspace-model", effort: "thread-only" })).detail,
+      /CLI task not dispatched.*does not support reasoning effort/,
+    );
     const first = await submit({ model: "workspace-model", effort: "high", image_paths: [image] });
     assert.equal((await watch(first)).state, "no_report");
     const resumed = await submit({ session_name: "existing", effort: "thread-only", persist_thread_settings: true });
     assert.equal((await watch(resumed)).state, "no_report");
-    const changed = await submit({ session_name: "existing", prompt: "explicit model", model: "thread-alias", effort: "thread-only", persist_thread_settings: true });
+    const changed = await submit({
+      session_name: "existing",
+      prompt: "explicit model",
+      model: "thread-alias",
+      effort: "thread-only",
+      persist_thread_settings: true,
+    });
     assert.equal((await watch(changed)).state, "no_report");
-    const wrongProvider = await submit({ session_name: "existing", model: "workspace-model", persist_thread_settings: true });
+    const wrongProvider = await submit({
+      session_name: "existing",
+      model: "workspace-model",
+      persist_thread_settings: true,
+    });
     assert.equal(wrongProvider.state, "dispatch_failed");
     assert.match(wrongProvider.detail, /Model workspace-model was not found/);
     const conflict = await submit({ session_name: "locked", image_paths: [image] });
     assert.equal(conflict.state, "dispatch_failed");
     assert.equal(conflict.app_fallback, false);
     assert.match(conflict.detail, /Another process is using this Codex chat.*App queue did not receive this task/);
-    const refused = await submit({ session_name: "existing", new_chat: true, prompt: "RPC refusal", image_paths: [image] });
+    const refused = await submit({
+      session_name: "existing",
+      new_chat: true,
+      prompt: "RPC refusal",
+      image_paths: [image],
+    });
     assert.equal(refused.state, "dispatch_failed");
     assert.match(refused.detail, /turn\/start -32600.*request refused/);
     assert.ok(!refused.detail.includes(image));
@@ -1814,7 +2343,7 @@ test("packaged MCP submits CLI overrides and native images with admission safegu
     const uncertain = await submit({ session_name: "existing", prompt: "RPC refusal after admission" });
     assert.equal(uncertain.state, "dispatch_unknown");
     assert.match(uncertain.detail, /Exit the bridge process using this chat, then check the original task/);
-    const stored = id => db.prepare("SELECT writer_pid, tool_results_json FROM tasks WHERE id = ?").get(id);
+    const stored = (id) => db.prepare("SELECT writer_pid, tool_results_json FROM tasks WHERE id = ?").get(id);
     assert.equal(stored(refused.task_id).writer_pid, null);
     const retained = stored(uncertain.task_id);
     assert.ok(retained.writer_pid);
@@ -1828,7 +2357,7 @@ test("packaged MCP submits CLI overrides and native images with admission safegu
   }
 });
 
-test("packaged MCP applies saved CLI model settings and keeps them scoped to the binding", async t => {
+test("packaged MCP applies saved CLI model settings and keeps them scoped to the binding", async (t) => {
   const stateRoot = mkdtempSync(path.join(scratch, "cli-model-"));
   const statePath = path.join(stateRoot, "bridge.sqlite");
   const workspace = core.workspacePath(stateRoot);
@@ -1837,7 +2366,10 @@ test("packaged MCP applies saved CLI model settings and keeps them scoped to the
   const replacement = randomUUID();
   const db = core.openDatabase(statePath);
   t.after(() => db.close());
-  for (const [session, thread] of [["default", original], ["locked", locked]]) {
+  for (const [session, thread] of [
+    ["default", original],
+    ["locked", locked],
+  ]) {
     core.saveBinding(db, "owner", session, thread, null, workspace, null, "cli");
     core.saveBindingCliSettings(db, "owner", session, thread, "first", "high");
   }
@@ -1901,7 +2433,8 @@ test("packaged MCP applies saved CLI model settings and keeps them scoped to the
   const client = new Client({ name: "cli-model-settings-test", version: "1" });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
   t.after(() => client.close());
-  const invoke = (name, args) => client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+  const invoke = (name, args) =>
+    client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
   async function call(name, args) {
     const result = await invoke(name, args);
     assert.ok(!result.isError, JSON.stringify(result.content));
@@ -1916,15 +2449,25 @@ test("packaged MCP applies saved CLI model settings and keeps them scoped to the
   const settings = (row = core.getBinding(db, "owner")) => [row.cli_model, row.cli_effort];
 
   await accepted("saved settings");
-  assert.deepEqual(settings((await call("status", {})).bindings.find(row => row.session_name === "default")), ["first", "high"]);
+  assert.deepEqual(settings((await call("status", {})).bindings.find((row) => row.session_name === "default")), [
+    "first",
+    "high",
+  ]);
   const requiresConsent = await invoke("submit", { prompt: "explicit settings", model: "second-id" });
   assert.equal(requiresConsent.isError, true);
   assert.match(requiresConsent.content[0].text, /persist_thread_settings/);
-  const invalid = await call("submit", { prompt: "invalid model", model: "other-provider", persist_thread_settings: true });
+  const invalid = await call("submit", {
+    prompt: "invalid model",
+    model: "other-provider",
+    persist_thread_settings: true,
+  });
   assert.match(invalid.detail, /Model other-provider was not found/);
   assert.deepEqual(settings(), ["first", "high"]);
   await accepted("explicit settings", { model: "second-id", effort: "medium", persist_thread_settings: true });
-  assert.deepEqual(settings((await call("list_tasks", {})).bindings.find(row => row.session_name === "default")), ["second", "medium"]);
+  assert.deepEqual(settings((await call("list_tasks", {})).bindings.find((row) => row.session_name === "default")), [
+    "second",
+    "medium",
+  ]);
   await accepted("updated settings");
 
   const conflict = await call("submit", { prompt: "locked chat", session_name: "locked" });
@@ -1953,7 +2496,13 @@ test("packaged MCP applies saved CLI model settings and keeps them scoped to the
 
 test("live progress coalesces bursts into an atomic replacement and tolerates unavailable storage", async () => {
   const stateRoot = mkdtempSync(path.join(scratch, "heartbeat-writer-"));
-  const task = { id: randomUUID(), owner: "owner", session_name: "default", thread_id: randomUUID(), writer_pid: process.pid };
+  const task = {
+    id: randomUUID(),
+    owner: "owner",
+    session_name: "default",
+    thread_id: randomUUID(),
+    writer_pid: process.pid,
+  };
   const file = path.join(stateRoot, "live-progress", `${task.id}.json`);
   const heartbeat = createLiveProgress(stateRoot, task);
   let commandCount = 1;
@@ -1977,7 +2526,9 @@ test("live progress coalesces bursts into an atomic replacement and tolerates un
     assert.equal(readLiveProgress(stateRoot, task, Date.parse(next.updated_at) + 16_000), null);
     assert.equal(readLiveProgress(stateRoot, { ...task, writer_pid: process.pid + 1 }), null);
     heartbeat.update(snapshot);
-  } finally { heartbeat.close(); }
+  } finally {
+    heartbeat.close();
+  }
   await delay(325);
   assert.equal(existsSync(file), false);
 
@@ -1993,7 +2544,13 @@ test("live progress coalesces bursts into an atomic replacement and tolerates un
 test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence", async () => {
   const statePath = path.join(scratch, "direct-progress.sqlite");
   const image = path.join(scratch, `private-plan-attachment-${"x".repeat(110)}-private-tail.png`);
-  writeFileSync(image, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+x0YQAAAAASUVORK5CYII=", "base64"));
+  writeFileSync(
+    image,
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+x0YQAAAAASUVORK5CYII=",
+      "base64",
+    ),
+  );
   const db = core.openDatabase(statePath);
   const legacy = insertTask(db, "reported");
   const legacyTools = [{ command: "git status", output: "old result" }];
@@ -2003,7 +2560,7 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
   storeEvidence.run(JSON.stringify({ version: 1, tool_results: legacyTools }), legacyVersioned);
   db.close();
 
-  const heartbeatFile = id => path.join(scratch, "live-progress", `${id}.json`);
+  const heartbeatFile = (id) => path.join(scratch, "live-progress", `${id}.json`);
   const terminated = spawnSync(process.execPath, ["-e", ""], { windowsHide: true });
   assert.equal(terminated.status, 0);
   const staleId = randomUUID();
@@ -2091,16 +2648,21 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
   const observed = new DatabaseSync(statePath, { readOnly: true });
   const version = observed.prepare("PRAGMA data_version");
   const observeTask = observed.prepare("SELECT id, owner, session_name, thread_id, writer_pid FROM tasks WHERE id = ?");
-  const readHeartbeat = async id => {
+  const readHeartbeat = async (id) => {
     for (let retry = 0; retry < 80; retry++) {
       const heartbeat = readLiveProgress(scratch, observeTask.get(id));
-      if (heartbeat?.progress.active_operations.some(operation => operation.summary === "git status")) return heartbeat;
+      if (heartbeat?.progress.active_operations.some((operation) => operation.summary === "git status"))
+        return heartbeat;
       await delay(25);
     }
     assert.fail("The CLI command did not reach the heartbeat file.");
   };
   const call = async (name, args) => {
-    const result = await client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+    const result = await client.callTool({
+      name,
+      arguments: args,
+      _meta: { "antigravity.google/root_conversation_id": "owner" },
+    });
     assert.ok(!result.isError, JSON.stringify(result.content));
     return result.structuredContent ?? JSON.parse(result.content[0].text);
   };
@@ -2111,34 +2673,73 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
     const initial = await call("submit", { prompt: "progress fixture", image_paths: [image] });
     const { task_id } = initial;
     assert.equal(initial.state, "waiting_approval");
-    assert.deepEqual(initial.approvals, [{
-      request_id: 10, type: "command", method: "item/commandExecution/requestApproval", item_id: "approval-command",
-      directory: scratch, reason: "Inspect staged changes", available_decisions: ["accept", "decline"],
-      command: "git diff", network: null, additional_permissions: null,
-    }]);
+    assert.deepEqual(initial.approvals, [
+      {
+        request_id: 10,
+        type: "command",
+        method: "item/commandExecution/requestApproval",
+        item_id: "approval-command",
+        directory: scratch,
+        reason: "Inspect staged changes",
+        available_decisions: ["accept", "decline"],
+        command: "git diff",
+        network: null,
+        additional_permissions: null,
+      },
+    ]);
     const action = await call("watch", { task_id, report_mode: "full" });
     assert.equal(action.watch_state, "action_required");
     assert.deepEqual(action.approvals, initial.approvals);
     const patchRequest = await call("approve", { task_id, request_id: 10, decision: "accept" });
     assert.equal(patchRequest.resolved_request_id, 10);
     assert.equal(patchRequest.state, "waiting_approval");
-    assert.deepEqual(patchRequest.approvals, [{
-      request_id: 11, type: "file_change", method: "item/fileChange/requestApproval", item_id: "patch",
-      directory: scratch, reason: "Rename the file", available_decisions: ["accept", "decline", "cancel"],
-      grant_root: null, changes: Array.from({ length: 2 }, () => ({
-        path: "old.txt", kind: { type: "update", move_path: "new.txt" }, diff: "private diff",
-      })), changes_truncated: false,
-    }]);
+    assert.deepEqual(patchRequest.approvals, [
+      {
+        request_id: 11,
+        type: "file_change",
+        method: "item/fileChange/requestApproval",
+        item_id: "patch",
+        directory: scratch,
+        reason: "Rename the file",
+        available_decisions: ["accept", "decline", "cancel"],
+        grant_root: null,
+        changes: Array.from({ length: 2 }, () => ({
+          path: "old.txt",
+          kind: { type: "update", move_path: "new.txt" },
+          diff: "private diff",
+        })),
+        changes_truncated: false,
+      },
+    ]);
     const input = await call("approve", { task_id, request_id: 11, decision: "decline" });
     assert.equal(input.resolved_request_id, 11);
     assert.equal(input.state, "waiting_user_input");
-    assert.deepEqual(input.approvals, [{
-      request_id: 12, type: "user_input", method: "item/tool/requestUserInput", item_id: "input",
-      directory: scratch, reason: null, available_decisions: ["answer"],
-      questions: [{ id: "target", header: "Target", question: "Which target?", options: [{ label: "Local", description: "Use local settings" }] }],
-    }]);
+    assert.deepEqual(input.approvals, [
+      {
+        request_id: 12,
+        type: "user_input",
+        method: "item/tool/requestUserInput",
+        item_id: "input",
+        directory: scratch,
+        reason: null,
+        available_decisions: ["answer"],
+        questions: [
+          {
+            id: "target",
+            header: "Target",
+            question: "Which target?",
+            options: [{ label: "Local", description: "Use local settings" }],
+          },
+        ],
+      },
+    ]);
     assert.equal((await call("watch", { task_id, report_mode: "full" })).state, "waiting_user_input");
-    const answered = await call("approve", { task_id, request_id: 12, decision: "answer", answers: { target: ["Local"] } });
+    const answered = await call("approve", {
+      task_id,
+      request_id: 12,
+      decision: "answer",
+      answers: { target: ["Local"] },
+    });
     assert.equal(answered.state, "running");
     assert.deepEqual(answered.approvals, []);
     waiting = call("watch", { task_id });
@@ -2148,9 +2749,17 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
     assert.equal(progress.available, true);
     assert.equal(progress.can_steer, true);
     assert.equal(progress.can_interrupt, true);
-    assert.deepEqual(progress.plan, { explanation: "Check files", steps: [{ step: "Inspect changes [image path]", status: "inProgress" }], truncated: false });
+    assert.deepEqual(progress.plan, {
+      explanation: "Check files",
+      steps: [{ step: "Inspect changes [image path]", status: "inProgress" }],
+      truncated: false,
+    });
     assert.deepEqual(progress.active_operations, [{ type: "commandExecution", summary: "git status" }]);
-    assert.deepEqual(progress.token_usage, { total: { total_tokens: 90 }, last: { total_tokens: 30 }, model_context_window: 2048 });
+    assert.deepEqual(progress.token_usage, {
+      total: { total_tokens: 90 },
+      last: { total_tokens: 30 },
+      model_context_window: 2048,
+    });
     assert.equal(new Date(progress.updated_at).toISOString(), progress.updated_at);
     const heartbeat = await readHeartbeat(task_id);
     assert.equal(heartbeat.writer_pid, observeTask.get(task_id).writer_pid);
@@ -2167,15 +2776,24 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
     assert.equal(existsSync(heartbeatFile(task_id)), false);
     const saved = await call("status", { task_id, include_progress: true, evidence_mode: "full" });
     assert.deepEqual(saved.progress, { available: false, reason: "not_running" });
-    const changed = { source: "codex_file_change", entries: [{ path: "old.txt", kind: "update", move_path: "new.txt" }], truncated: false };
-    const rerouted = { entries: [{ from_model: "requested", to_model: "routed", reason: "highRiskCyberActivity" }], truncated: false };
+    const changed = {
+      source: "codex_file_change",
+      entries: [{ path: "old.txt", kind: "update", move_path: "new.txt" }],
+      truncated: false,
+    };
+    const rerouted = {
+      entries: [{ from_model: "requested", to_model: "routed", reason: "highRiskCyberActivity" }],
+      truncated: false,
+    };
     for (const result of [progress, receipt, saved]) {
       assert.deepEqual(result.changed_files, changed);
       assert.deepEqual(result.model_reroutes, rerouted);
     }
     assert.equal(receipt.command_count, 1);
     assert.deepEqual(receipt.tool_results, [{ command: "git status", status: "completed", exit_code: 0 }]);
-    assert.deepEqual(saved.tool_results, [{ command: "git status", status: "completed", exit_code: 0, output: "clean" }]);
+    assert.deepEqual(saved.tool_results, [
+      { command: "git status", status: "completed", exit_code: 0, output: "clean" },
+    ]);
     for (const task_id of [legacy, legacyVersioned]) {
       const old = await call("status", { task_id, evidence_mode: "full" });
       assert.deepEqual(old.tool_results, legacyTools);
@@ -2221,7 +2839,7 @@ test("packaged MCP exposes live CLI progress and keeps bounded terminal evidence
   assert.equal(existsSync(shutdownFile), false);
 });
 
-test("packaged MCP recovers terminal evidence from App and disconnected CLI history", async t => {
+test("packaged MCP recovers terminal evidence from App and disconnected CLI history", async (t) => {
   const statePath = path.join(scratch, "history-evidence.sqlite");
   const desktopThread = randomUUID();
   const directThread = randomUUID();
@@ -2234,39 +2852,85 @@ test("packaged MCP recovers terminal evidence from App and disconnected CLI hist
   for (const name of ["docs", "worker", "idle", "review"]) {
     core.saveBinding(db, "owner", name, randomUUID(), null, scratch, null);
   }
-  const modelReroutes = { entries: [{ from_model: "requested", to_model: "routed", reason: "highRiskCyberActivity" }], truncated: true };
+  const modelReroutes = {
+    entries: [{ from_model: "requested", to_model: "routed", reason: "highRiskCyberActivity" }],
+    truncated: true,
+  };
   const priorPatch = { path: "observed-before-disconnect.txt", kind: "add" };
-  const prior = { version: 1, tool_results: [], changed_files: { source: "codex_file_change", entries: [priorPatch], truncated: false },
-    model_reroutes: modelReroutes };
-  db.prepare("UPDATE tasks SET execution_mode = 'cli', tool_results_json = ? WHERE id = ?").run(JSON.stringify(prior), direct);
+  const prior = {
+    version: 1,
+    tool_results: [],
+    changed_files: { source: "codex_file_change", entries: [priorPatch], truncated: false },
+    model_reroutes: modelReroutes,
+  };
+  db.prepare("UPDATE tasks SET execution_mode = 'cli', tool_results_json = ? WHERE id = ?").run(
+    JSON.stringify(prior),
+    direct,
+  );
   db.close();
 
   const move = { path: "old.txt", kind: { type: "update", move_path: "new.txt" }, diff: "private diff" };
   const successOutput = "success stdout ".repeat(90);
-  const wrapper = '"C:\\Program Files\\WindowsApps\\OpenAI.Codex_' + "package".repeat(78) + '\\pwsh.exe" -NoProfile -Command ';
+  const wrapper =
+    '"C:\\Program Files\\WindowsApps\\OpenAI.Codex_' + "package".repeat(78) + '\\pwsh.exe" -NoProfile -Command ';
   const command = (id, name, exitCode, aggregatedOutput, status = "completed") => ({
-    id, type: "commandExecution", command: name, status, exitCode, aggregatedOutput,
+    id,
+    type: "commandExecution",
+    command: name,
+    status,
+    exitCode,
+    aggregatedOutput,
   });
-  const report = "AGY_SUMMARY_BEGIN\n验证结论与执行结果。\nAGY_SUMMARY_END\n" + "Detailed result and verification.\n".repeat(600);
+  const report =
+    "AGY_SUMMARY_BEGIN\n验证结论与执行结果。\nAGY_SUMMARY_END\n" + "Detailed result and verification.\n".repeat(600);
   const patch = { type: "fileChange", status: "completed", changes: [move, move] };
   const items = [
     command("early-failure", "early failure", 3, "first error " + "失败".repeat(180)),
-    ...Array.from({ length: 12 }, (_, index) => command(
-      "explore-" + index, wrapper + "git diff -- src/" + index, 0, successOutput,
-    )),
+    ...Array.from({ length: 12 }, (_, index) =>
+      command("explore-" + index, wrapper + "git diff -- src/" + index, 0, successOutput),
+    ),
     command("verify", wrapper + "npm run verify", 0, "tail verification passed"),
     command("last-failure", "final failure", null, "last error", "failed"),
     { ...patch, id: "move" },
-    { ...patch, id: "many", changes: Array.from({ length: 8 }, (_, index) => ({
-      path: "证据".repeat(180) + index, kind: { type: "add" }, diff: "patch",
-    })) },
-    { id: "failed", type: "fileChange", status: "failed", changes: [{ path: "failed.txt", kind: { type: "add" }, diff: "failed" }] },
+    {
+      ...patch,
+      id: "many",
+      changes: Array.from({ length: 8 }, (_, index) => ({
+        path: "证据".repeat(180) + index,
+        kind: { type: "add" },
+        diff: "patch",
+      })),
+    },
+    {
+      id: "failed",
+      type: "fileChange",
+      status: "failed",
+      changes: [{ path: "failed.txt", kind: { type: "add" }, diff: "failed" }],
+    },
     { id: "final", type: "agentMessage", phase: "final_answer", text: report },
   ];
-  const turns = Object.fromEntries([[desktopThread, desktop, desktopTurn], [directThread, direct, randomUUID()]].map(([thread, id, turnId]) => [thread, {
-    id: turnId, status: "completed", completedAt: 123, itemsView: "full",
-    items: [{ id: "prompt", type: "userMessage", content: [{ type: "text", text: `[AGY Codex task: ${id}]\n\nDo work` }] }, ...items],
-  }]));
+  const turns = Object.fromEntries(
+    [
+      [desktopThread, desktop, desktopTurn],
+      [directThread, direct, randomUUID()],
+    ].map(([thread, id, turnId]) => [
+      thread,
+      {
+        id: turnId,
+        status: "completed",
+        completedAt: 123,
+        itemsView: "full",
+        items: [
+          {
+            id: "prompt",
+            type: "userMessage",
+            content: [{ type: "text", text: `[AGY Codex task: ${id}]\n\nDo work` }],
+          },
+          ...items,
+        ],
+      },
+    ]),
+  );
   const turnsPath = path.join(scratch, "history-evidence-turns.json");
   writeFileSync(turnsPath, JSON.stringify(turns));
   const program = `
@@ -2292,7 +2956,11 @@ test("packaged MCP recovers terminal evidence from App and disconnected CLI hist
   const client = new Client({ name: "history-evidence-test", version: "1" });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
   const call = async (name, args) => {
-    const result = await client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+    const result = await client.callTool({
+      name,
+      arguments: args,
+      _meta: { "antigravity.google/root_conversation_id": "owner" },
+    });
     assert.ok(!result.isError, JSON.stringify(result.content));
     const bytes = Buffer.byteLength(JSON.stringify(result));
     return { data: JSON.parse(result.content[0].text), bytes };
@@ -2303,12 +2971,14 @@ test("packaged MCP recovers terminal evidence from App and disconnected CLI hist
     assert.equal(receipt.command_count, 15);
     assert.equal(receipt.tool_results_truncated, true);
     assert.equal(receipt.report_kind, "summary");
-    assert.deepEqual(receipt.tool_results.find(result => result.command === "npm run verify"),
-      { command: "npm run verify", status: "completed", exit_code: 0 });
-    assert.ok(receipt.tool_results.every(result => result.exit_code !== 0 || !Object.hasOwn(result, "output")));
-    assert.ok(receipt.tool_results.every(result => !result.command.includes("WindowsApps")));
-    assert.match(receipt.tool_results.find(result => result.exit_code === 3).output, /^first error/);
-    assert.equal(receipt.tool_results.find(result => result.status === "failed").output, "last error");
+    assert.deepEqual(
+      receipt.tool_results.find((result) => result.command === "npm run verify"),
+      { command: "npm run verify", status: "completed", exit_code: 0 },
+    );
+    assert.ok(receipt.tool_results.every((result) => result.exit_code !== 0 || !Object.hasOwn(result, "output")));
+    assert.ok(receipt.tool_results.every((result) => !result.command.includes("WindowsApps")));
+    assert.match(receipt.tool_results.find((result) => result.exit_code === 3).output, /^first error/);
+    assert.equal(receipt.tool_results.find((result) => result.status === "failed").output, "last error");
     assert.deepEqual(receipt.changed_files.entries[0], { path: "old.txt", kind: "update", move_path: "new.txt" });
     assert.equal(receipt.changed_files.truncated, true);
     assert.equal(receipt.model_reroutes, undefined);
@@ -2327,36 +2997,57 @@ test("packaged MCP recovers terminal evidence from App and disconnected CLI hist
     assert.equal(evidence.report, undefined);
     assert.equal(evidence.command_count, 15);
     assert.equal(evidence.tool_results.length, 10);
-    assert.equal(evidence.tool_results.filter(result => result.command.includes("WindowsApps")).length, 8);
-    assert.ok(evidence.tool_results.some(result => result.output.startsWith("success stdout") && result.output_truncated));
-    assert.ok(evidence.tool_results.some(result => result.output === "tail verification passed"));
+    assert.equal(evidence.tool_results.filter((result) => result.command.includes("WindowsApps")).length, 8);
+    assert.ok(
+      evidence.tool_results.some((result) => result.output.startsWith("success stdout") && result.output_truncated),
+    );
+    assert.ok(evidence.tool_results.some((result) => result.output === "tail verification passed"));
     assert.equal(evidence.changed_files.entries.length, 9);
-    t.diagnostic(`MCP result bytes: watch=${watchBytes}, summary=${summaryBytes}, full report=${fullBytes}, full evidence=${evidenceBytes}`);
+    t.diagnostic(
+      `MCP result bytes: watch=${watchBytes}, summary=${summaryBytes}, full report=${fullBytes}, full evidence=${evidenceBytes}`,
+    );
 
     const { data: recovered } = await call("watch", { task_id: direct, evidence_mode: "full" });
     assert.equal(recovered.state, "reported");
     assert.deepEqual(recovered.tool_results, evidence.tool_results);
     assert.deepEqual(recovered.changed_files.entries, [...evidence.changed_files.entries, priorPatch]);
     assert.deepEqual(recovered.model_reroutes, modelReroutes);
-  } finally { await client.close(); }
+  } finally {
+    await client.close();
+  }
 });
 
-test("packaged MCP creates named worktrees and reports read-only acceptance details", async t => {
+test("packaged MCP creates named worktrees and reports read-only acceptance details", async (t) => {
   const workspace = path.join(scratch, process.platform === "win32" ? "worktree-project" : "worktree-project ");
   const statePath = path.join(scratch, "worktree.sqlite");
   mkdirSync(workspace);
   const noHooks = process.platform === "win32" ? "NUL" : "/dev/null";
-  const git = (cwd, ...args) => execFileSync("git", ["-c", `core.hooksPath=${noHooks}`, ...args], {
-    cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-  }).trim();
+  const git = (cwd, ...args) =>
+    execFileSync("git", ["-c", `core.hooksPath=${noHooks}`, ...args], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
   git(workspace, "init", "-b", "main");
   writeFileSync(path.join(workspace, "tracked.txt"), "tracked");
   writeFileSync(path.join(workspace, ".gitignore"), ".env.local\nignored-*\n");
   git(workspace, "add", "--", "tracked.txt", ".gitignore");
   function fixtureCommit(directory, message, parent) {
     const tree = git(directory, "write-tree");
-    const commit = git(directory, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
-      "commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", message);
+    const commit = git(
+      directory,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "-c",
+      "commit.gpgSign=false",
+      "commit-tree",
+      tree,
+      ...(parent ? ["-p", parent] : []),
+      "-m",
+      message,
+    );
     git(directory, "update-ref", "HEAD", commit);
     return commit;
   }
@@ -2401,7 +3092,11 @@ test("packaged MCP creates named worktrees and reports read-only acceptance deta
   const client = new Client({ name: "worktree-test", version: "1" });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root }));
   async function call(name, args) {
-    const result = await client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": "owner" } });
+    const result = await client.callTool({
+      name,
+      arguments: args,
+      _meta: { "antigravity.google/root_conversation_id": "owner" },
+    });
     assert.ok(!result.isError, JSON.stringify(result.content));
     return result.structuredContent;
   }
@@ -2418,7 +3113,8 @@ test("packaged MCP creates named worktrees and reports read-only acceptance deta
     assert.equal(readFileSync(path.join(draft.worktree.path, "tracked.txt"), "utf8"), "tracked");
     assert.equal(readFileSync(path.join(workspace, "tracked.txt"), "utf8"), "uncommitted");
     assert.deepEqual(draft.worktree_environment, { missing_local_paths: [".env.local", "node_modules"] });
-    for (const file of [".env.local", "node_modules", "setup-ran"]) assert.equal(existsSync(path.join(draft.worktree.path, file)), false);
+    for (const file of [".env.local", "node_modules", "setup-ran"])
+      assert.equal(existsSync(path.join(draft.worktree.path, file)), false);
     const bound = await call("bind", { session: threadId, session_name });
     assert.equal(bound.workspace, draft.worktree.path);
     assert.deepEqual(bound.worktree, draft.worktree);
@@ -2431,21 +3127,43 @@ test("packaged MCP creates named worktrees and reports read-only acceptance deta
     for (let n = 0; n < 21; n++) writeFileSync(path.join(draft.worktree.path, `untracked-${n}`), "local work");
     assert.equal((await call("list_tasks", { session_name })).worktrees, undefined);
     const overview = await call("list_tasks", { include_worktrees: true });
-    const feature = overview.worktrees.find(tree => tree.session_name === session_name);
-    for (const [field, value] of Object.entries({ ...draft.worktree, session_name, exists: true, ahead_commits: 1,
-      dirty_count: 23, dirty_files_truncated: true, tracked_change_count: 1, untracked_count: 22, has_ignored_files: true,
-      committed_files: ["committed.txt"], committed_files_truncated: false, merged_into_head: false,
-      cleanup_ready: false, active_task_count: 1, binding_count: 1 })) assert.deepEqual(feature[field], value, field);
+    const feature = overview.worktrees.find((tree) => tree.session_name === session_name);
+    for (const [field, value] of Object.entries({
+      ...draft.worktree,
+      session_name,
+      exists: true,
+      ahead_commits: 1,
+      dirty_count: 23,
+      dirty_files_truncated: true,
+      tracked_change_count: 1,
+      untracked_count: 22,
+      has_ignored_files: true,
+      committed_files: ["committed.txt"],
+      committed_files_truncated: false,
+      merged_into_head: false,
+      cleanup_ready: false,
+      active_task_count: 1,
+      binding_count: 1,
+    }))
+      assert.deepEqual(feature[field], value, field);
     assert.equal(feature.dirty_files.length, 20);
-    assert.deepEqual(feature.cleanup_blockers, ["tracked_changes", "untracked_files", "ignored_files", "unmerged_commits", "active_tasks", "bindings"]);
+    assert.deepEqual(feature.cleanup_blockers, [
+      "tracked_changes",
+      "untracked_files",
+      "ignored_files",
+      "unmerged_commits",
+      "active_tasks",
+      "bindings",
+    ]);
     assert.doesNotMatch(JSON.stringify(overview), /ignored-sensitive-name|private worktree contents/);
-    const legacy = overview.worktrees.find(tree => tree.branch === legacyBranch);
+    const legacy = overview.worktrees.find((tree) => tree.branch === legacyBranch);
     assert.equal(legacy.session_name, null);
     assert.equal(legacy.ahead_commits, null);
     assert.equal(legacy.merged_into_head, true);
     assert.equal(legacy.cleanup_ready, true);
     assert.deepEqual(legacy.cleanup_blockers, []);
-    const legacyStatus = async () => (await call("list_tasks", { include_worktrees: true })).worktrees.find(tree => tree.branch === legacyBranch);
+    const legacyStatus = async () =>
+      (await call("list_tasks", { include_worktrees: true })).worktrees.find((tree) => tree.branch === legacyBranch);
     git(workspace, "worktree", "lock", "--reason", "fixture lock", legacyPath);
     const locked = await legacyStatus();
     assert.equal(locked.cleanup_ready, false);
@@ -2455,7 +3173,9 @@ test("packaged MCP creates named worktrees and reports read-only acceptance deta
 
     const subdir = path.join(legacyPath, "subdir");
     mkdirSync(subdir);
-    const currentTree = (await worktreeOverview(subdir, [], () => [])).worktrees.find(tree => tree.branch === legacyBranch);
+    const currentTree = (await worktreeOverview(subdir, [], () => [])).worktrees.find(
+      (tree) => tree.branch === legacyBranch,
+    );
     assert.equal(currentTree.cleanup_ready, false);
     assert.deepEqual(currentTree.cleanup_blockers, ["current_workspace"]);
     const otherThread = randomUUID();
@@ -2467,30 +3187,38 @@ test("packaged MCP creates named worktrees and reports read-only acceptance deta
     tasks.prepare("UPDATE tasks SET workspace = ?, writer_pid = ? WHERE id = ?").run(subdir, 2147483647, staleTask);
     core.saveBinding(tasks, "foreign-owner", "private-session", otherThread, null, subdir, null);
     const occupied = await call("list_tasks", { include_worktrees: true });
-    const occupiedTree = occupied.worktrees.find(tree => tree.branch === legacyBranch);
+    const occupiedTree = occupied.worktrees.find((tree) => tree.branch === legacyBranch);
     assert.equal(occupiedTree.cleanup_ready, false);
     assert.deepEqual(occupiedTree.cleanup_blockers, ["active_tasks", "bindings"]);
     assert.equal(occupiedTree.active_task_count, 2);
     assert.equal(occupiedTree.binding_count, 1);
-    for (const value of [foreignTask, "foreign-owner", "private-session"]) assert.ok(!JSON.stringify(occupied).includes(value));
+    for (const value of [foreignTask, "foreign-owner", "private-session"])
+      assert.ok(!JSON.stringify(occupied).includes(value));
     assert.equal(tasks.prepare("SELECT writer_pid FROM tasks WHERE id = ?").get(staleTask).writer_pid, 2147483647);
-    tasks.prepare("UPDATE tasks SET state = 'dismissed', writer_pid = NULL WHERE id IN (?, ?)").run(foreignTask, staleTask);
+    tasks
+      .prepare("UPDATE tasks SET state = 'dismissed', writer_pid = NULL WHERE id IN (?, ?)")
+      .run(foreignTask, staleTask);
     tasks.prepare("DELETE FROM bindings WHERE owner = 'foreign-owner'").run();
 
     const gitFile = path.join(legacyPath, ".git");
     const savedPointer = path.join(scratch, "legacy-git-pointer");
     renameSync(gitFile, savedPointer);
     let unavailable;
-    try { unavailable = await legacyStatus(); }
-    finally { renameSync(savedPointer, gitFile); }
+    try {
+      unavailable = await legacyStatus();
+    } finally {
+      renameSync(savedPointer, gitFile);
+    }
     assert.equal(unavailable.cleanup_ready, null);
     assert.ok(unavailable.cleanup_blockers.includes("git_unconfirmed"));
     git(workspace, "update-ref", "HEAD", tip, base);
     const after = await call("list_tasks", { include_worktrees: true });
-    assert.equal(after.worktrees.find(tree => tree.session_name === session_name).merged_into_head, true);
+    assert.equal(after.worktrees.find((tree) => tree.session_name === session_name).merged_into_head, true);
     assert.equal((await call("unbind", { session_name })).state, "unbound");
     assert.ok(existsSync(draft.worktree.path));
-  } finally { await client.close(); }
+  } finally {
+    await client.close();
+  }
 });
 
 test("MCP status and watch keep summaries compact and recent replies stay inside the current binding", async () => {
@@ -2499,10 +3227,13 @@ test("MCP status and watch keep summaries compact and recent replies stay inside
   const thread = randomUUID();
   const otherThread = randomUUID();
   const summary = "已完成设置更新。\n验证通过。\n待用户确认：无。";
-  const markedPrompt = `[AGY Codex task: ${randomUUID()}]\n\nOriginal question${receiptInstruction}`.replaceAll("\n", "\r\n");
+  const markedPrompt = `[AGY Codex task: ${randomUUID()}]\n\nOriginal question${receiptInstruction}`.replaceAll(
+    "\n",
+    "\r\n",
+  );
   const priorPrompt = markedPrompt.replace(/\r\nBlock line 1:.*$/, "");
   const legacyPrompt = priorPrompt.replace("Bridge result summary", "Bridge receipt");
-  const withSummary = text => `AGY_SUMMARY_BEGIN\n${text}\nAGY_SUMMARY_END\n${"details ".repeat(300)}`;
+  const withSummary = (text) => `AGY_SUMMARY_BEGIN\n${text}\nAGY_SUMMARY_END\n${"details ".repeat(300)}`;
   const report = withSummary(`Outcome: completed\n${summary}`);
   const oldReport = `结果 ${"old ".repeat(600)} 末尾验证`;
   const task = insertTask(db, "reported", "task-owner", thread);
@@ -2558,8 +3289,8 @@ test("MCP status and watch keep summaries compact and recent replies stay inside
   const client = new Client({ name: "receipts-test", version: "1" });
   const transport = new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root });
   await client.connect(transport);
-  const invoke = (name, args, owner) => client.callTool({ name, arguments: args,
-    _meta: { "antigravity.google/root_conversation_id": owner } });
+  const invoke = (name, args, owner) =>
+    client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": owner } });
   const call = async (name, args, owner = "task-owner") => {
     const response = await invoke(name, args, owner);
     assert.ok(!response.isError, JSON.stringify(response.content));
@@ -2572,12 +3303,15 @@ test("MCP status and watch keep summaries compact and recent replies stay inside
       const views = [
         await call("watch", { task_id: id }),
         await call("status", { task_id: id, session_name, report_mode: "summary" }),
-        listing.tasks.find(row => row.task_id === id),
-        listing.bindings.find(row => row.session_name === session_name).latest_task,
+        listing.tasks.find((row) => row.task_id === id),
+        listing.bindings.find((row) => row.session_name === session_name).latest_task,
       ];
       for (const view of views) assert.equal(view.outcome, outcome, name);
       if (outcome) {
-        assert.ok(views.every(view => !/Outcome:/.test(view.report ?? view.detail ?? "")), name);
+        assert.ok(
+          views.every((view) => !/Outcome:/.test(view.report ?? view.detail ?? "")),
+          name,
+        );
         assert.equal((await call("status", { task_id: id, session_name, report_mode: "full" })).report, answer);
       }
     }
@@ -2596,7 +3330,10 @@ test("MCP status and watch keep summaries compact and recent replies stay inside
     assert.ok(old.report.length <= 1200 && old.report.endsWith("末尾验证"));
     assert.equal((await call("status", {}, "history-owner")).state, "no_task");
     const history = await call("recent_replies", {}, "history-owner");
-    assert.deepEqual(history.replies.map(item => item.turn_id), ["newest", "older", "at-limit"]);
+    assert.deepEqual(
+      history.replies.map((item) => item.turn_id),
+      ["newest", "older", "at-limit"],
+    );
     assert.ok(history.replies[0].user.length <= 240);
     assert.equal(history.replies[0].reply.length, 1200);
     assert.equal(history.replies[0].reply_truncated, true);
@@ -2611,7 +3348,9 @@ test("MCP status and watch keep summaries compact and recent replies stay inside
     assert.deepEqual((await call("recent_replies", {}, "other-owner")).replies, []);
     assert.equal((await invoke("recent_replies", {}, "unbound")).isError, true);
     assert.equal((await invoke("recent_replies", { thread_id: otherThread }, "history-owner")).isError, true);
-  } finally { await client.close(); }
+  } finally {
+    await client.close();
+  }
 });
 
 test("MCP watches share one terminal receipt per owner and turn while manual status can reread it", async () => {
@@ -2631,14 +3370,31 @@ test("MCP watches share one terminal receipt per owner and turn while manual sta
   const summary = "Shared work is complete.";
   const report = `AGY_SUMMARY_BEGIN\nOutcome: completed\n${summary}\nAGY_SUMMARY_END\nDetails for all prompts.`;
   function turn(id, tasks, reportText) {
-    const prompts = tasks.map(task => ({ id: task, type: "userMessage", content: [{ type: "text", text: `[AGY Codex task: ${task}]\n\nwork` }] }));
-    const command = { id: "command", type: "commandExecution", status: "completed", command: "git status", exitCode: 0, aggregatedOutput: "clean" };
-    return { id, status: "completed", completedAt: 123,
-      items: [...prompts, command, { id: "answer", type: "agentMessage", phase: "final_answer", text: reportText }] };
+    const prompts = tasks.map((task) => ({
+      id: task,
+      type: "userMessage",
+      content: [{ type: "text", text: `[AGY Codex task: ${task}]\n\nwork` }],
+    }));
+    const command = {
+      id: "command",
+      type: "commandExecution",
+      status: "completed",
+      command: "git status",
+      exitCode: 0,
+      aggregatedOutput: "clean",
+    };
+    return {
+      id,
+      status: "completed",
+      completedAt: 123,
+      items: [...prompts, command, { id: "answer", type: "agentMessage", phase: "final_answer", text: reportText }],
+    };
   }
-  const turns = [turn(turnId, [original, steered, laterMarker], report),
+  const turns = [
+    turn(turnId, [original, steered, laterMarker], report),
     turn(randomUUID(), fullFirst, report),
-    ...independent.map((id, index) => turn(randomUUID(), [id], `Independent receipt ${index}`))];
+    ...independent.map((id, index) => turn(randomUUID(), [id], `Independent receipt ${index}`)),
+  ];
   const program = `
     const core = require("./core.cjs");
     const turns = ${JSON.stringify(turns)};
@@ -2662,7 +3418,11 @@ test("MCP watches share one terminal receipt per owner and turn while manual sta
   const transport = new StdioClientTransport({ command: process.execPath, args: ["-e", program], cwd: root });
   await client.connect(transport);
   const call = async (name, args, owner = "owner") => {
-    const response = await client.callTool({ name, arguments: args, _meta: { "antigravity.google/root_conversation_id": owner } });
+    const response = await client.callTool({
+      name,
+      arguments: args,
+      _meta: { "antigravity.google/root_conversation_id": owner },
+    });
     assert.ok(!response.isError, JSON.stringify(response.content));
     return JSON.parse(response.content[0].text);
   };
@@ -2672,10 +3432,10 @@ test("MCP watches share one terminal receipt per owner and turn while manual sta
     const pending = await call("watch", { task_id: steered });
     assert.equal(pending.watch_state, "already_watching");
     assert.deepEqual(pending.shared_turn_task_ids, [original, steered]);
-    const otherWatches = [original, laterMarker].map(task_id => call("watch", { task_id }));
+    const otherWatches = [original, laterMarker].map((task_id) => call("watch", { task_id }));
     await call("bind", { session: thread });
     const results = await Promise.all([firstWatch, ...otherWatches]);
-    const delivered = results.filter(result => result.report !== undefined);
+    const delivered = results.filter((result) => result.report !== undefined);
     assert.equal(delivered.length, 1);
     const [first] = delivered;
     const sharedIds = [original, steered, laterMarker];
@@ -2687,7 +3447,7 @@ test("MCP watches share one terminal receipt per owner and turn while manual sta
       assert.equal(result.outcome, "completed");
       assert.deepEqual(result.shared_turn_task_ids, sharedIds);
     }
-    for (const result of results.filter(result => result !== first)) {
+    for (const result of results.filter((result) => result !== first)) {
       assert.equal(result.report, undefined);
       assert.equal(result.has_report, true);
       assert.equal(result.shared_turn_reported_by, first.task_id);
@@ -2699,7 +3459,10 @@ test("MCP watches share one terminal receipt per owner and turn while manual sta
     const repeatFull = await call("watch", { task_id: laterMarker, report_mode: "full" });
     assert.equal(repeatFull.report, undefined);
     assert.equal(repeatFull.shared_turn_reported_by, original);
-    for (const [mode, expected] of [["summary", summary], ["full", report]]) {
+    for (const [mode, expected] of [
+      ["summary", summary],
+      ["full", report],
+    ]) {
       const status = await call("status", { task_id: original, report_mode: mode });
       assert.equal(status.report, expected);
       assert.deepEqual(status.shared_turn_task_ids, sharedIds);
@@ -2720,5 +3483,7 @@ test("MCP watches share one terminal receipt per owner and turn while manual sta
       assert.equal(result.report, `Independent receipt ${index}`);
       assert.equal(result.shared_turn_task_ids, undefined);
     }
-  } finally { await client.close(); }
+  } finally {
+    await client.close();
+  }
 });

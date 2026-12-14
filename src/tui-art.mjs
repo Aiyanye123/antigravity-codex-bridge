@@ -28,7 +28,10 @@ const glyphs = {
   X: ["11011", "11011", "01110", "00100", "01110", "11011", "11011"],
 };
 const wordmark = Array.from({ length: 7 }, (_, y) =>
-  Object.values(glyphs).map(rows => rows[y].replaceAll("1", "█").replaceAll("0", " ")).join(" "));
+  Object.values(glyphs)
+    .map((rows) => rows[y].replaceAll("1", "█").replaceAll("0", " "))
+    .join(" "),
+);
 const gradient = ["#c5f2ff", "#b3e5ff", "#a3d9ff", "#92ccff", "#80beff", "#71adf5", "#639ced"];
 const lightGradient = ["#16477b", "#205890", "#28629d", "#2d6ba7", "#3275b0", "#347cb6", "#3a85be"];
 const wordWidth = wordmark[0].length;
@@ -54,7 +57,7 @@ function imageLayout(raster, width, available, preview) {
 function paintImage(frame, raster, x, y, rows, surface) {
   const { width, height, pixels } = raster;
   const rowBytes = width * 4;
-  const half = offset => pixels[offset + 3] >= 128 ? "#" + pixels.toString("hex", offset, offset + 3) : undefined;
+  const half = (offset) => (pixels[offset + 3] >= 128 ? "#" + pixels.toString("hex", offset, offset + 3) : undefined);
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < width; col++) {
       const top = row * 2 * rowBytes + col * 4;
@@ -75,7 +78,7 @@ export function drawLogo(frame, logo, x, y, width, available, theme, preview = f
   if (logo.raster) {
     const raster = logo.raster;
     const { height, rows, word } = imageLayout(raster, width, available, preview);
-    const center = size => x + Math.floor((width - size) / 2);
+    const center = (size) => x + Math.floor((width - size) / 2);
     if (word === "beside") {
       const left = center(raster.width + 5 + wordWidth);
       paintImage(frame, raster, left, y + Math.floor((height - rows) / 2), rows, "base");
@@ -95,31 +98,47 @@ export function drawLogo(frame, logo, x, y, width, available, theme, preview = f
     const left = x + Math.floor((width - span) / 2);
     for (let row = 0; row < mascotRows; row++) {
       for (let column = 0; column < mascotWidth; column++) {
-        const source = Math.round(column * 30 / (mascotWidth - 1));
-        const top = Math.round(row * 13 / (mascotRows * 2 - 1) * 2);
-        const bottom = Math.round((row * 2 + 1) * 13 / (mascotRows * 2 - 1));
+        const source = Math.round((column * 30) / (mascotWidth - 1));
+        const top = Math.round(((row * 13) / (mascotRows * 2 - 1)) * 2);
+        const bottom = Math.round(((row * 2 + 1) * 13) / (mascotRows * 2 - 1));
         const upper = colors[bridge[top][source]];
         const lower = colors[bridge[bottom][source]];
-        if (upper) frame.put(y + row, left + column, lower === upper ? "█" : "▀", "logo", preview ? "panel" : "base", 1, upper,
-          theme !== "transparent" && lower && lower !== upper ? lower : undefined);
+        if (upper)
+          frame.put(
+            y + row,
+            left + column,
+            lower === upper ? "█" : "▀",
+            "logo",
+            preview ? "panel" : "base",
+            1,
+            upper,
+            theme !== "transparent" && lower && lower !== upper ? lower : undefined,
+          );
         else if (lower) frame.put(y + row, left + column, "▄", "logo", preview ? "panel" : "base", 1, lower);
       }
     }
     if (!preview) drawWordmark(frame, left + mascotWidth + 5, y, theme);
     return;
   }
-  if (preview && logo.lines.length > 1 && available >= 2 &&
-      logo.lines.every(line => /^[\u2800-\u28ff]+$/u.test(line))) {
+  if (
+    preview &&
+    logo.lines.length > 1 &&
+    available >= 2 &&
+    logo.lines.every((line) => /^[\u2800-\u28ff]+$/u.test(line))
+  ) {
     const rows = Math.min(logo.lines.length, available);
     const columns = Math.min(logo.lines[0].length, width);
     for (let row = 0; row < rows; row++) {
-      const source = logo.lines[Math.round(row * (logo.lines.length - 1) / (rows - 1))];
-      const reduced = Array.from({ length: columns }, (_, col) =>
-        source[Math.floor(col * source.length / columns)]).join("");
+      const source = logo.lines[Math.round((row * (logo.lines.length - 1)) / (rows - 1))];
+      const reduced = Array.from(
+        { length: columns },
+        (_, col) => source[Math.floor((col * source.length) / columns)],
+      ).join("");
       frame.center(y + row, reduced, "logo", x, width, "panel");
     }
     return;
   }
   const lines = fitLogo(logo, width, available);
-  for (const [index, line] of lines.entries()) frame.center(y + index, line, "logo", x, width, preview ? "panel" : "base");
+  for (const [index, line] of lines.entries())
+    frame.center(y + index, line, "logo", x, width, preview ? "panel" : "base");
 }

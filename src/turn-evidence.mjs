@@ -8,7 +8,8 @@ const recentCommandLimit = 2;
 const compactCommandLimit = 120;
 const compactFailureLimit = 180;
 const compactByteLimit = 2560;
-const powerShellCommand = /^(?:"[^"\r\n]*[\\/]pwsh\.exe"|'[^'\r\n]*[\\/]pwsh\.exe'|(?:[^\s"']*[\\/])?pwsh(?:\.exe)?)(?:\s+-(?:NoLogo|NoProfile|NonInteractive))*\s+-Command\s+(\S[\s\S]*)$/i;
+const powerShellCommand =
+  /^(?:"[^"\r\n]*[\\/]pwsh\.exe"|'[^'\r\n]*[\\/]pwsh\.exe'|(?:[^\s"']*[\\/])?pwsh(?:\.exe)?)(?:\s+-(?:NoLogo|NoProfile|NonInteractive))*\s+-Command\s+(\S[\s\S]*)$/i;
 
 function failedCommand({ status, exit_code: exitCode }) {
   return status === "failed" || (Number.isInteger(exitCode) && exitCode !== 0);
@@ -57,7 +58,9 @@ export class TurnEvidence {
     const commandTruncated = command.length > commandLimit;
     const body = commandBody(command);
     this.recentCommands.push({
-      command: excerpt(command, commandLimit), status: item.status, exit_code: item.exitCode,
+      command: excerpt(command, commandLimit),
+      status: item.status,
+      exit_code: item.exitCode,
       output: excerpt(output, outputLimit),
       ...(commandTruncated && { command_truncated: true }),
       ...(commandTruncated && body !== command && { display_command: excerpt(body, compactCommandLimit) }),
@@ -67,7 +70,7 @@ export class TurnEvidence {
 
     const earlier = this.recentCommands.shift();
     if (this.earlierCommands.length === storedCommandLimit - recentCommandLimit) {
-      const oldestSuccess = this.earlierCommands.findIndex(command => !failedCommand(command));
+      const oldestSuccess = this.earlierCommands.findIndex((command) => !failedCommand(command));
       if (oldestSuccess < 0 && !failedCommand(earlier)) return;
       this.earlierCommands.splice(Math.max(0, oldestSuccess), 1);
     }
@@ -83,8 +86,19 @@ export class TurnEvidence {
   }
 }
 
-function encodeTurnEvidence(toolResults, commandCount, changedFiles, modelReroutes = { entries: [], truncated: false }) {
-  return JSON.stringify({ version: 1, tool_results: toolResults, command_count: commandCount, changed_files: changedFiles, model_reroutes: modelReroutes });
+function encodeTurnEvidence(
+  toolResults,
+  commandCount,
+  changedFiles,
+  modelReroutes = { entries: [], truncated: false },
+) {
+  return JSON.stringify({
+    version: 1,
+    tool_results: toolResults,
+    command_count: commandCount,
+    changed_files: changedFiles,
+    model_reroutes: modelReroutes,
+  });
 }
 
 export function encodeLiveEvidence(evidence, { changed_files: changedFiles, model_reroutes: modelReroutes }) {
@@ -109,7 +123,7 @@ export function encodeRecoveredEvidence(history, previousJson) {
     changedFiles = changedFilesSnapshot(files);
   }
   // Stored command summaries lack item IDs, so history replaces them only when it supplies command results.
-  const commands = toolResults.length ? toolResults : previous?.tool_results ?? [];
+  const commands = toolResults.length ? toolResults : (previous?.tool_results ?? []);
   const commandCount = toolResults.length ? history.commandCount : previous?.command_count;
   return encodeTurnEvidence(commands, commandCount, changedFiles, previous?.model_reroutes);
 }
@@ -128,8 +142,12 @@ function appendCompactCommand(fields, result) {
   const output = result.output ?? "";
   const entry = { command: excerpt(command, compactCommandLimit), status: result.status, exit_code: result.exit_code };
   if (failed && output) entry.output = excerpt(output, compactFailureLimit);
-  if (result.command_truncated || command.length > compactCommandLimit ||
-      (failed && (result.output_truncated || output.length > compactFailureLimit))) fields.tool_results_truncated = true;
+  if (
+    result.command_truncated ||
+    command.length > compactCommandLimit ||
+    (failed && (result.output_truncated || output.length > compactFailureLimit))
+  )
+    fields.tool_results_truncated = true;
   if (!appendWithinBudget(fields, fields.tool_results, entry)) fields.tool_results_truncated = true;
 }
 
@@ -139,11 +157,18 @@ export function evidenceFields(json, mode) {
   if (!stored) return {};
   const { tool_results: commands, command_count: count, changed_files: files, model_reroutes: reroutes } = stored;
   const fields = { ...(count !== undefined && { command_count: count }) };
-  if (mode === "full") return {
-    ...fields, tool_results: commands.map(({ display_command, ...result }) => result),
-    ...(count > commands.length && { tool_results_truncated: true }),
-    ...(files && { changed_files: files }), ...(reroutes?.entries.length && { model_reroutes: reroutes }),
-  };
+  if (mode === "full")
+    return {
+      ...fields,
+      tool_results: commands.map((command) => {
+        const result = { ...command };
+        delete result.display_command;
+        return result;
+      }),
+      ...(count > commands.length && { tool_results_truncated: true }),
+      ...(files && { changed_files: files }),
+      ...(reroutes?.entries.length && { model_reroutes: reroutes }),
+    };
 
   fields.tool_results = [];
   fields.tool_results_truncated = count > commands.length;

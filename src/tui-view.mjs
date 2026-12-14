@@ -1,5 +1,13 @@
 import { basename } from "node:path";
-import { bridgeActivity, bridgeOpenStatus, cleanupText, cliModelText, displayTime, tabs, workbenchDetails } from "./tui-display.mjs";
+import {
+  bridgeActivity,
+  bridgeOpenStatus,
+  cleanupText,
+  cliModelText,
+  displayTime,
+  tabs,
+  workbenchDetails,
+} from "./tui-display.mjs";
 import { themes } from "./tui-settings.mjs";
 import { createCanvas } from "./tui-frame.mjs";
 import { artHeight, drawLogo } from "./tui-art.mjs";
@@ -9,32 +17,69 @@ import { clipLine, textWidth, wrapLine } from "./tui-terminal.mjs";
 import { renderMonitor } from "./tui-monitor-view.mjs";
 
 export const actions = {
-  sessions: [["绑定会话", "chooseThread"], ["切换模式", "mode"], ["解绑", "unbind"],
-    ["归档会话", "archiveSession"], ["已归档", "archivedSessions"], ["切换模型", "model"]],
-  tasks: [["重开草稿", "resume"], ["停止跟踪", "dismiss"]],
-  threads: [["绑定到桥接会话", "chooseThread"], ["复制链接", "copy"], ["切换目录", "directory"]],
-  models: [["复制模型 ID", "copy"], ["复制强度", "effort"], ["应用到会话", "applyModel"]],
-  worktrees: [["复制路径", "copy"], ["清理参考", "cleanup"], ["清理失效记录", "pruneWorktrees"]],
+  sessions: [
+    ["绑定会话", "chooseThread"],
+    ["切换模式", "mode"],
+    ["解绑", "unbind"],
+    ["归档会话", "archiveSession"],
+    ["已归档", "archivedSessions"],
+    ["切换模型", "model"],
+  ],
+  tasks: [
+    ["重开草稿", "resume"],
+    ["停止跟踪", "dismiss"],
+  ],
+  threads: [
+    ["绑定到桥接会话", "chooseThread"],
+    ["复制链接", "copy"],
+    ["切换目录", "directory"],
+  ],
+  models: [
+    ["复制模型 ID", "copy"],
+    ["复制强度", "effort"],
+    ["应用到会话", "applyModel"],
+  ],
+  worktrees: [
+    ["复制路径", "copy"],
+    ["清理参考", "cleanup"],
+    ["清理失效记录", "pruneWorktrees"],
+  ],
 };
 
 export const topActions = [
-  ["绑定会话", "bind"], ["查看会话", "sessions"], ["Worktree", "worktrees"], ["设置", "settings"], ["实时监控", "monitor"],
+  ["绑定会话", "bind"],
+  ["查看会话", "sessions"],
+  ["Worktree", "worktrees"],
+  ["设置", "settings"],
+  ["实时监控", "monitor"],
 ];
 const scopeLabels = { project: "项目配置", global: "全局配置", explicit: "显式配置" };
 
 const taskStates = {
-  dispatching: "派单中", dispatch_unknown: "派单待确认", awaiting_send: "待发草稿", queued: "排队中",
-  running: "运行中", finishing: "收尾中", waiting_approval: "等待审批", waiting_user_input: "等待输入",
-  reported: "已汇报", failed: "失败", interrupted: "已中断", no_report: "无文字报告",
-  cancelled: "已取消", dismissed: "已停止跟踪",
+  dispatching: "派单中",
+  dispatch_unknown: "派单待确认",
+  awaiting_send: "待发草稿",
+  queued: "排队中",
+  running: "运行中",
+  finishing: "收尾中",
+  waiting_approval: "等待审批",
+  waiting_user_input: "等待输入",
+  reported: "已汇报",
+  failed: "失败",
+  interrupted: "已中断",
+  no_report: "无文字报告",
+  cancelled: "已取消",
+  dismissed: "已停止跟踪",
 };
 
 function plain(value) {
-  return String(value ?? "").replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+  return String(value ?? "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
     .replace(/(^|\n)\s*(?:#{1,6}\s+|>\s+|[*+-]\s+|\d+\.\s+)/gu, "$1")
     .replace(/(\*\*|__|~~|[\x60])([^*\x60\n]+?)\1/gu, "$2")
     .replace(/(?<![\p{L}\p{N}])([*_])([^*_\n]+)\1(?![\p{L}\p{N}])/gu, "$2")
-    .replace(/\s+/gu, " ").trim();
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 function rowContent(board, row, t, locale, compact) {
@@ -47,33 +92,63 @@ function rowContent(board, row, t, locale, compact) {
       const subtitle = model ? [model, identity].join("  ·  ") : bridgeActivity(row);
       const chips = [
         [bridgeOpenStatus(row, t), row.antigravity?.status === "active" ? "accent" : "faint"],
-        [chip, "muted"], ["● " + t(row.busy ? "忙" : row.thread_id ? "空闲" : "未绑定"), row.busy ? "amber" : row.thread_id ? "green" : "faint"],
+        [chip, "muted"],
+        [
+          "● " + t(row.busy ? "忙" : row.thread_id ? "空闲" : "未绑定"),
+          row.busy ? "amber" : row.thread_id ? "green" : "faint",
+        ],
       ];
       if (compact && model) chips.splice(1, 0, [model, "muted"]);
       return [title, subtitle, chips];
     }
     case "tasks":
-      return [row.summary || row.session_name, [row.session_name, displayTime(row.updated_at ?? row.created_at, locale, t)].filter(Boolean).join(" · "),
-        [[chip, "muted"], ["● " + t(taskStates[row.state] ?? row.state),
-          row.state === "failed" ? "red" : row.state === "reported" ? "green" : "amber"]]];
+      return [
+        row.summary || row.session_name,
+        [row.session_name, displayTime(row.updated_at ?? row.created_at, locale, t)].filter(Boolean).join(" · "),
+        [
+          [chip, "muted"],
+          [
+            "● " + t(taskStates[row.state] ?? row.state),
+            row.state === "failed" ? "red" : row.state === "reported" ? "green" : "amber",
+          ],
+        ],
+      ];
     case "threads":
       return [row.name || t("未命名会话"), displayTime(row.updated_at, locale, t), [[row.source ?? "", "muted"]]];
     case "models":
-      return [row.model, row.supported_reasoning_efforts.join(" / "), row.is_default ? [["● " + t("默认"), "green"]] : []];
+      return [
+        row.model,
+        row.supported_reasoning_efforts.join(" / "),
+        row.is_default ? [["● " + t("默认"), "green"]] : [],
+      ];
     case "worktrees":
-      return [row.branch || t("分离 HEAD"), row.path, [[row.cleanup_ready ? "● " + t("可清理") : "● " + cleanupText(row, t).split(t("、"))[0],
-        row.cleanup_ready ? "green" : "muted"]]];
+      return [
+        row.branch || t("分离 HEAD"),
+        row.path,
+        [
+          [
+            row.cleanup_ready ? "● " + t("可清理") : "● " + cleanupText(row, t).split(t("、"))[0],
+            row.cleanup_ready ? "green" : "muted",
+          ],
+        ],
+      ];
   }
 }
 
 export const settingGroups = [
-  ["◈", "外观与主题"], ["▧", "背景壁纸"], ["✦", "徽标样式"], ["⊞", "界面与语言"], ["↺", "重置与关于"],
+  ["◈", "外观与主题"],
+  ["▧", "背景壁纸"],
+  ["✦", "徽标样式"],
+  ["⊞", "界面与语言"],
+  ["↺", "重置与关于"],
 ];
 
 function range(scroll, length, capacity) {
   scroll.index = Math.max(0, Math.min(length - 1, scroll.index));
-  scroll.offset = Math.min(Math.max(0, length - capacity),
-    Math.max(0, scroll.index - capacity + 1, Math.min(scroll.offset, scroll.index)));
+  scroll.offset = Math.min(
+    Math.max(0, length - capacity),
+    Math.max(0, scroll.index - capacity + 1, Math.min(scroll.offset, scroll.index)),
+  );
   return scroll.offset;
 }
 
@@ -122,8 +197,10 @@ function header(frame, state, { x, w }) {
   frame.put(1, x, brand, "brand");
   frame.target(1, x, textWidth(brand), ["command", "home"]);
   const mode = state.defaultMode === "cli" ? "[CLI]" : "[App]";
-  const info = board === "monitor" ? t(state.monitor.demo ? "演示回放" : "实时监控") :
-    t("已绑定 {0} · 默认 {1}", state.boundCount ?? "…", mode);
+  const info =
+    board === "monitor"
+      ? t(state.monitor.demo ? "演示回放" : "实时监控")
+      : t("已绑定 {0} · 默认 {1}", state.boundCount ?? "…", mode);
   const badges = Math.min(textWidth(info) + 4, w - 11);
   frame.put(1, x + w - badges, "●", "accent");
   frame.put(1, x + w - badges + 2, info, "muted", "base", badges - 2);
@@ -134,11 +211,18 @@ function header(frame, state, { x, w }) {
   const current = board === "threads" ? "bind" : board === "theme" ? "settings" : board;
   const narrow = ["↗", "≡", "⌘", "⚙", "◉"];
   const fullWidth = topActions.reduce((width, [label]) => width + textWidth(t(label)) + 5, -1);
-  capsules(frame, topActions.map(([label, target], index) => ({
-    label: w >= fullWidth ? t(label) : narrow[index],
-    active: current === target || (focus.area === "top" && focus.index === index) || hover === index,
-    hit: ["top", index],
-  })), x, 2, w, 2);
+  capsules(
+    frame,
+    topActions.map(([label, target], index) => ({
+      label: w >= fullWidth ? t(label) : narrow[index],
+      active: current === target || (focus.area === "top" && focus.index === index) || hover === index,
+      hit: ["top", index],
+    })),
+    x,
+    2,
+    w,
+    2,
+  );
 }
 
 function home(frame, state, { x, w, h }) {
@@ -156,7 +240,13 @@ function home(frame, state, { x, w, h }) {
   const tipLength = Math.min(w - 4, textWidth(tip) + 2);
   const tipX = x + Math.floor((w - tipLength) / 2);
   if (y - 2 > top + artwork) {
-    frame.center(y - 2, [state.workspace, state.defaultMode === "cli" ? "[CLI]" : "[App]"].join("  ·  "), "muted", x + 2, w - 4);
+    frame.center(
+      y - 2,
+      [state.workspace, state.defaultMode === "cli" ? "[CLI]" : "[App]"].join("  ·  "),
+      "muted",
+      x + 2,
+      w - 4,
+    );
     frame.put(y - 1, tipX, "●", "amber");
     frame.put(y - 1, tipX + 2, tip, "faint", "base", tipLength - 2);
   }
@@ -210,8 +300,12 @@ function detailPanel(frame, state, { x, y, w, h }) {
   if (h < 1) return;
   const { t, board, detailScroll } = state;
   const row = state.rows[state.scroll.index];
-  const details = row ? workbenchDetails(board, row, t, state.settings.language, plain) : [[t("选中记录查看详情"), "faint"]];
-  const lines = details.flatMap(([text, role, wrap]) => (wrap ? wrapLine(text, w) : [text]).map(line => [line, role]));
+  const details = row
+    ? workbenchDetails(board, row, t, state.settings.language, plain)
+    : [[t("选中记录查看详情"), "faint"]];
+  const lines = details.flatMap(([text, role, wrap]) =>
+    (wrap ? wrapLine(text, w) : [text]).map((line) => [line, role]),
+  );
   const scrollable = lines.length > h && h >= 2;
   const capacity = scrollable ? h - 1 : h;
   detailScroll.page = capacity;
@@ -221,8 +315,14 @@ function detailPanel(frame, state, { x, y, w, h }) {
     frame.put(y + index, x, line, role, "panel", w);
   }
   if (scrollable) {
-    frame.put(y + h - 1, x, t("↑↓ 滚动信息 {0}/{1}", detailScroll.offset + 1, detailScroll.max + 1),
-      state.focus.area === "info" ? "accent" : "faint", "panel", w);
+    frame.put(
+      y + h - 1,
+      x,
+      t("↑↓ 滚动信息 {0}/{1}", detailScroll.offset + 1, detailScroll.max + 1),
+      state.focus.area === "info" ? "accent" : "faint",
+      "panel",
+      w,
+    );
   }
   frame.target(y, x - 1, w + 2, ["info"], y + h - 1);
 }
@@ -233,15 +333,19 @@ function workbench(frame, state, { x, w, h, columns }) {
   const bottom = h - 5;
   const height = bottom - top + 1;
   const wide = columns >= 96;
-  const title = t(tabs.find(tab => tab.id === board).label);
+  const title = t(tabs.find((tab) => tab.id === board).label);
   const usable = w - 1;
-  const left = wide ? Math.round(usable * state.splitRatio / 100) : w;
+  const left = wide ? Math.round((usable * state.splitRatio) / 100) : w;
   const divider = x + left;
   const rightX = divider + 1;
   const right = w - left - 1;
-  const info = [state.query && t("筛选 {0}", state.query),
+  const info = [
+    state.query && t("筛选 {0}", state.query),
     `${state.rows.length ? state.scroll.index + 1 : 0}/${state.rows.length}`,
-    state.context].filter(Boolean).join("  ·  ");
+    state.context,
+  ]
+    .filter(Boolean)
+    .join("  ·  ");
   frame.box(x, top, left, height, title);
   const more = state.nextCursor ? t("还有下一页") + " ›" : "";
   const moreWidth = textWidth(more);
@@ -253,9 +357,15 @@ function workbench(frame, state, { x, w, h, columns }) {
   }
   const selected = state.rows[state.scroll.index];
   const buttons = actions[board].map(([label, action], index) => ({
-    label: t(board === "sessions" && action === "chooseThread" && selected?.thread_id ? "更换绑定" :
-      board === "threads" && action === "chooseThread" && state.binding ? "绑定此会话" : label),
-    hit: ["action", index], active: state.focus.area === "actions" && state.focus.index === index,
+    label: t(
+      board === "sessions" && action === "chooseThread" && selected?.thread_id
+        ? "更换绑定"
+        : board === "threads" && action === "chooseThread" && state.binding
+          ? "绑定此会话"
+          : label,
+    ),
+    hit: ["action", index],
+    active: state.focus.area === "actions" && state.focus.index === index,
   }));
   const buttonWidth = (wide ? right : w) - 4;
   const buttonRows = capsuleRows(buttons, buttonWidth);
@@ -264,25 +374,38 @@ function workbench(frame, state, { x, w, h, columns }) {
   const historyY = wide ? bottom - 1 : actionTop - 1;
   if (hasHistory && historyY > top + 1) {
     const label = state.showUnbound ? t("隐藏未绑定") : t("显示未绑定 ({0})", state.unboundCount);
-    const width = frame.put(historyY, x + 2, `› ${label}`, state.focus.area === "history" ? "accent" : "muted", "panel", left - 4);
+    const width = frame.put(
+      historyY,
+      x + 2,
+      `› ${label}`,
+      state.focus.area === "history" ? "accent" : "muted",
+      "panel",
+      left - 4,
+    );
     frame.target(historyY, x + 2, width, ["history"]);
   }
   if (wide) {
     frame.box(rightX, top, right, height, t("记录概览"), state.focus.area === "info");
-    for (let y = top + 1; y < bottom; y++) frame.put(y, divider, "│",
-      state.dragging || state.overDivider ? "accent" : "border", "panel");
+    for (let y = top + 1; y < bottom; y++)
+      frame.put(y, divider, "│", state.dragging || state.overDivider ? "accent" : "border", "panel");
     const handle = Math.floor((top + bottom) / 2);
     frame.put(handle, divider, "↔", "accent", state.dragging || state.overDivider ? "select" : "panel");
     frame.target(top + 1, divider, 1, ["split"], bottom - 1);
     frame.put(actionTop - 1, rightX + 2, "─".repeat(right - 4), "border", "panel");
     detailPanel(frame, state, { x: rightX + 2, y: top + 1, w: right - 4, h: actionTop - top - 2 });
     drawCapsuleRows(frame, buttonRows, rightX + 2, actionTop, buttonWidth);
-    const page = renderList(frame, state, { x: x + 1, y: top + 3, w: left - 2, h: Math.max(1, height - 4 - Number(hasHistory)) });
+    const page = renderList(frame, state, {
+      x: x + 1,
+      y: top + 3,
+      w: left - 2,
+      h: Math.max(1, height - 4 - Number(hasHistory)),
+    });
     return { page, split: { x, divider, usable, top: top + 1, bottom: bottom - 1 } };
   }
   const detailY = top + 2 + Math.max(1, Math.min(4, Math.floor((actionTop - top - 3) / 3)));
   const listHeight = Math.max(1, Math.min(detailY, actionTop) - top - 2);
-  const page = actionTop > top + 2 ? renderList(frame, state, { x: x + 1, y: top + 2, w: left - 2, h: listHeight }, true) : 1;
+  const page =
+    actionTop > top + 2 ? renderList(frame, state, { x: x + 1, y: top + 2, w: left - 2, h: listHeight }, true) : 1;
   const detailEnd = actionTop - Number(hasHistory);
   if (detailY + 1 < detailEnd) {
     const marker = state.focus.area === "info" ? "accent" : "border";
@@ -309,9 +432,8 @@ function previewPanel(frame, state, x, y, w, h) {
   frame.put(code + 2, x + 3, "+ timeout: 60", "green", "panel", space);
   frame.put(session, x + 3, "●", "green", "panel");
   frame.put(session, x + 5, t("本地会话") + "  [CLI]", "text", "panel", space - 2);
-  if (session + 1 < y + h - 1) capsules(frame, [
-    { label: t("切换模式"), active: true }, { label: t("解绑") },
-  ], x + 3, session + 1, space);
+  if (session + 1 < y + h - 1)
+    capsules(frame, [{ label: t("切换模式"), active: true }, { label: t("解绑") }], x + 3, session + 1, space);
   const logoY = session + (h >= 18 ? 3 : 2);
   if (logoY < y + h - 1) frame.put(logoY, x + 3, t("徽标预览"), "muted", "panel", space);
   const available = y + h - logoY - 2;
@@ -337,17 +459,32 @@ function settingsView(frame, state, { x, w, h, columns }) {
       if (y >= bottom) break;
       const selected = index === category;
       if (selected) frame.selected(y, x + 1, sidebar - 2, ">");
-      frame.put(y, x + 3, `${icon} ${t(label)}`, selected ? "strong" : "text", selected ? "select" : "panel", sidebar - 7);
+      frame.put(
+        y,
+        x + 3,
+        `${icon} ${t(label)}`,
+        selected ? "strong" : "text",
+        selected ? "select" : "panel",
+        sidebar - 7,
+      );
       frame.put(y, x + sidebar - 3, String(state.categoryCounts[index]), "faint", selected ? "select" : "panel", 2);
       frame.target(y, x + 1, sidebar - 2, ["category", index]);
     }
     mainX += sidebar + 1;
   } else {
     const short = ["主题", "壁纸", "徽标", "界面", "关于"];
-    capsules(frame, settingGroups.map(([icon], index) => ({
-      label: w >= 60 ? icon + " " + t(short[index]) : icon,
-      hit: ["category", index], active: index === category,
-    })), x, top, w, 2);
+    capsules(
+      frame,
+      settingGroups.map(([icon], index) => ({
+        label: w >= 60 ? icon + " " + t(short[index]) : icon,
+        hit: ["category", index],
+        active: index === category,
+      })),
+      x,
+      top,
+      w,
+      2,
+    );
     mainTop += 2;
   }
   const mainHeight = bottom - mainTop + 1;
@@ -381,14 +518,17 @@ function settingsView(frame, state, { x, w, h, columns }) {
     } else if (item.kind === "slider") {
       const positions = 10;
       const brightnessIndex = imageBrightness.indexOf(state.settings.brightness);
-      const thumb = Math.round(brightnessIndex * (positions - 1) / (imageBrightness.length - 1));
+      const thumb = Math.round((brightnessIndex * (positions - 1)) / (imageBrightness.length - 1));
       const track = mainX + mainWidth - 18;
       frame.put(y, mainX + 3, item.label, active ? "strong" : "text", surface, inner - 17);
       frame.put(y, track, "[", "muted", surface);
       for (let part = 0; part < positions; part++) {
         const cell = track + 1 + part;
         frame.put(y, cell, part === thumb ? "●" : "━", part <= thumb ? "accent" : "border", surface);
-        frame.target(y, cell, 1, ["brightness", imageBrightness[Math.round(part * (imageBrightness.length - 1) / (positions - 1))]]);
+        frame.target(y, cell, 1, [
+          "brightness",
+          imageBrightness[Math.round((part * (imageBrightness.length - 1)) / (positions - 1))],
+        ]);
       }
       frame.put(y, track + positions + 1, `] ${item.value}`, "muted", surface, 6);
     } else if (item.kind === "button") {
@@ -398,8 +538,12 @@ function settingsView(frame, state, { x, w, h, columns }) {
       if (item.checked) frame.put(y, mainX + mainWidth - 3, "✓", "green", surface);
     }
     if (stride === 2) {
-      const hint = item.kind === "theme" ? item.hint :
-        [item.value && !["toggle", "slider", "logo"].includes(item.kind) ? item.value : "", item.hint].filter(Boolean).join(" · ");
+      const hint =
+        item.kind === "theme"
+          ? item.hint
+          : [item.value && !["toggle", "slider", "logo"].includes(item.kind) ? item.value : "", item.hint]
+              .filter(Boolean)
+              .join(" · ");
       frame.put(y + 1, mainX + 3, hint, "faint", "panel", inner - 1);
     }
   }
@@ -437,12 +581,12 @@ function overlay(frame, state, { x, w, h }, composer) {
   const available = modal.kind === "menu" ? composer.y - 6 : h - 8;
   const capacity = Math.min(Math.max(1, available), Math.max(1, modal.entries.length), 9);
   const size = capacity + 3;
-  const top = modal.kind === "menu" ? Math.max(3, composer.y - size) :
-    Math.max(3, Math.floor((h - size) / 2) + 1);
+  const top = modal.kind === "menu" ? Math.max(3, composer.y - size) : Math.max(3, Math.floor((h - size) / 2) + 1);
   const surfaceWidth = width - 4;
   frame.box(left, top, width, size, modal.title, true, "popup");
   const offset = range(modal.scroll, modal.entries.length, capacity);
-  if (!modal.entries.length) frame.put(top + 1, left + 3, t(modal.emptyLabel ?? "没有匹配命令"), "muted", "popup", surfaceWidth - 1);
+  if (!modal.entries.length)
+    frame.put(top + 1, left + 3, t(modal.emptyLabel ?? "没有匹配命令"), "muted", "popup", surfaceWidth - 1);
   for (let i = 0; i < capacity; i++) {
     const index = offset + i;
     const entry = modal.entries[index];
@@ -454,15 +598,19 @@ function overlay(frame, state, { x, w, h }, composer) {
     if (active) frame.selected(y, left + 1, width - 2, "▍", surface);
     const nameWidth = entry.detail && surfaceWidth >= 36 ? Math.min(23, Math.floor(surfaceWidth / 2)) : surfaceWidth;
     frame.put(y, left + 3, entry.label, active ? "accent" : "text", surface, nameWidth - 1);
-    if (nameWidth < surfaceWidth) frame.put(y, left + 3 + nameWidth, entry.detail, "muted", surface, surfaceWidth - nameWidth - 1);
+    if (nameWidth < surfaceWidth)
+      frame.put(y, left + 3 + nameWidth, entry.detail, "muted", surface, surfaceWidth - nameWidth - 1);
     if (navigable) frame.target(y, left + 1, width - 2, ["modal", index]);
   }
   if (modal.kind === "snippet") {
     capsule(frame, top + size - 2, left + 2, t("复制配置片段"), surfaceWidth, true, ["snippet-copy"], "popup");
   } else {
-    const hint = modal.kind === "menu" ? "↑↓ 选择   Tab 补全   Enter 打开   Esc 关闭" :
-      modal.kind === "help" ? "Esc 或 Enter 关闭" : modal.hint ??
-        (modal.entries.length ? "↑↓ 选择   Enter 确定   Esc 返回" : "Esc 返回");
+    const hint =
+      modal.kind === "menu"
+        ? "↑↓ 选择   Tab 补全   Enter 打开   Esc 关闭"
+        : modal.kind === "help"
+          ? "Esc 或 Enter 关闭"
+          : (modal.hint ?? (modal.entries.length ? "↑↓ 选择   Enter 确定   Esc 返回" : "Esc 返回"));
     frame.put(top + size - 2, left + 3, t(hint), "faint", "popup", surfaceWidth - 1);
   }
   return capacity;
@@ -471,11 +619,14 @@ function overlay(frame, state, { x, w, h }, composer) {
 function footer(frame, state, { x, w, h }, { split, logoNotice }) {
   const { t, board, settings } = state;
   const inSettings = board === "settings" || board === "theme";
-  const left = inSettings ? t(board === "theme" ? "主题实时预览 /THEME" : "设置中心 /SETTINGS") :
-    split ? t("主列表 {0}% · 详情面板 {1}%", state.splitRatio, 100 - state.splitRatio) :
-      [state.workspace, state.branch].filter(Boolean).join(" · ");
-  const right = inSettings ? `${settings.theme} · ${t(themes[settings.theme].label)}` :
-    `agydex v${manifest.version} · ${t("桥接就绪")}`;
+  const left = inSettings
+    ? t(board === "theme" ? "主题实时预览 /THEME" : "设置中心 /SETTINGS")
+    : split
+      ? t("主列表 {0}% · 详情面板 {1}%", state.splitRatio, 100 - state.splitRatio)
+      : [state.workspace, state.branch].filter(Boolean).join(" · ");
+  const right = inSettings
+    ? `${settings.theme} · ${t(themes[settings.theme].label)}`
+    : `agydex v${manifest.version} · ${t("桥接就绪")}`;
   const rightWidth = Math.min(textWidth(right) + 2, Math.floor(w * 0.55));
   frame.put(h, x, left, "faint", "base", w - rightWidth - 2);
   frame.put(h, x + w - rightWidth, inSettings ? "■" : "▸", inSettings ? "accent" : "green");
@@ -483,8 +634,11 @@ function footer(frame, state, { x, w, h }, { split, logoNotice }) {
   const warning = state.backgroundNotice && t(state.backgroundNotice);
   const logoWarning = logoNotice ?? state.logo.notice;
   const note = (!state.modal && logoWarning && t(logoWarning)) || state.notice || warning;
-  const hint = state.prompt ? "Enter 确定 · Esc 返回" : state.themePreview ? "↑↓ 实时预览   Enter 保存   Esc 恢复" :
-    "Tab 切换焦点 · /help 帮助 · /quit 或 Ctrl+C 退出";
+  const hint = state.prompt
+    ? "Enter 确定 · Esc 返回"
+    : state.themePreview
+      ? "↑↓ 实时预览   Enter 保存   Esc 恢复"
+      : "Tab 切换焦点 · /help 帮助 · /quit 或 Ctrl+C 退出";
   frame.put(h - 1, x, note || t(hint), note ? "amber" : "faint", "base", w);
   if (warning && state.notice && board !== "home") frame.put(h - 5, x, warning, "amber", "base", w);
 }
@@ -499,8 +653,13 @@ export function renderTui(columns, height, state) {
   header(frame, state, area);
   const atHome = state.board === "home";
   const inSettings = state.board === "settings" || state.board === "theme";
-  const layout = atHome ? { page: 1 } : inSettings ? settingsView(frame, state, area) :
-    state.board === "monitor" ? renderMonitor(frame, state, area) : workbench(frame, state, area);
+  const layout = atHome
+    ? { page: 1 }
+    : inSettings
+      ? settingsView(frame, state, area)
+      : state.board === "monitor"
+        ? renderMonitor(frame, state, area)
+        : workbench(frame, state, area);
   const composer = atHome ? home(frame, state, area) : { x: area.x, y: height - 4, w: area.w };
   const modalPage = overlay(frame, state, area, composer);
   composerBar(frame, state, composer);

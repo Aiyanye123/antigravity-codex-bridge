@@ -5,7 +5,11 @@ const summaryEnd = "AGY_SUMMARY_END";
 
 const priorReceiptInstruction = `\n\nBridge result summary: begin your final reply with a short ${summaryStart} / ${summaryEnd} block (markers on separate lines). List actual results, verification evidence, and anything unfinished or requiring the user. Put details after the block.`;
 export const receiptInstruction = priorReceiptInstruction + "\nBlock line 1: Outcome: completed|partial|blocked (one).";
-const receiptTails = [receiptInstruction, priorReceiptInstruction, priorReceiptInstruction.replace("Bridge result summary", "Bridge receipt")];
+const receiptTails = [
+  receiptInstruction,
+  priorReceiptInstruction,
+  priorReceiptInstruction.replace("Bridge result summary", "Bridge receipt"),
+];
 export const outcomePrefixLimit = 2048;
 
 export function excerpt(text, limit) {
@@ -53,8 +57,8 @@ export function reportFields(report, mode, outcomeSummary) {
 }
 
 export function finalMessage(turn) {
-  const messages = turn.items.filter(item => item.type === "agentMessage" && item.text?.trim());
-  return messages.findLast(item => item.phase === "final_answer") ?? messages.findLast(item => item.phase == null);
+  const messages = turn.items.filter((item) => item.type === "agentMessage" && item.text?.trim());
+  return messages.findLast((item) => item.phase === "final_answer") ?? messages.findLast((item) => item.phase == null);
 }
 
 export async function recentReplies(reader, threadId, limit, signal) {
@@ -63,20 +67,36 @@ export async function recentReplies(reader, threadId, limit, signal) {
   for (let page = 0; page < 2; page++) {
     signal.throwIfAborted();
     const response = await reader.read("thread/turns/list", {
-      threadId, limit: 8, sortDirection: "desc", itemsView: "summary", ...(cursor && { cursor }),
+      threadId,
+      limit: 8,
+      sortDirection: "desc",
+      itemsView: "summary",
+      ...(cursor && { cursor }),
     });
     for (const turn of response.data) {
       if (turn.status !== "completed") continue;
       const answer = finalMessage(turn)?.text.trim();
       if (!answer) continue;
-      const user = turn.items.find(item => item.type === "userMessage")?.content
-        ?.filter(item => item.type === "text").map(item => item.text).join("\n") ?? "";
-      let cleanUser = user.replaceAll("\r\n", "\n").replace(/^\[AGY Codex task: [a-f0-9-]+\]\n/i, "").trimEnd();
-      const tail = receiptTails.find(tail => cleanUser.endsWith(tail));
+      const user =
+        turn.items
+          .find((item) => item.type === "userMessage")
+          ?.content?.filter((item) => item.type === "text")
+          .map((item) => item.text)
+          .join("\n") ?? "";
+      let cleanUser = user
+        .replaceAll("\r\n", "\n")
+        .replace(/^\[AGY Codex task: [a-f0-9-]+\]\n/i, "")
+        .trimEnd();
+      const tail = receiptTails.find((tail) => cleanUser.endsWith(tail));
       if (tail) cleanUser = cleanUser.slice(0, -tail.length);
       const budgeted = parseOutcome("reported", answer)?.summary ?? (summaryBlock(answer) || answer);
-      replies.push({ turn_id: turn.id, user: excerpt(cleanUser.trim(), 240), reply: excerpt(budgeted, recentReplyLimit),
-        reply_truncated: budgeted.length > recentReplyLimit, reply_is_summary: budgeted !== answer });
+      replies.push({
+        turn_id: turn.id,
+        user: excerpt(cleanUser.trim(), 240),
+        reply: excerpt(budgeted, recentReplyLimit),
+        reply_truncated: budgeted.length > recentReplyLimit,
+        reply_is_summary: budgeted !== answer,
+      });
       if (replies.length >= limit) return replies;
     }
     if (!response.nextCursor || response.nextCursor === cursor) break;
