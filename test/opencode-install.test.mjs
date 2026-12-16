@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,7 +21,7 @@ const read = (file) => readFileSync(file, "utf8");
 const json = (file) => JSON.parse(read(file));
 const windows = process.platform === "win32";
 
-function fixture(t, { agy = false, version = "opencode v2.5.1" } = {}) {
+function fixture(t, { agy = false, version = "opencode v2.5.1", shim } = {}) {
   const temp = mkdtempSync(path.join(realpathSync.native(tmpdir()), "opencode-install-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const bin = path.join(temp, "bin");
@@ -29,36 +38,54 @@ function fixture(t, { agy = false, version = "opencode v2.5.1" } = {}) {
   writeFileSync(path.join(plugin, "server.ts"), "// fixture");
   writeFileSync(path.join(root, "mcp.cjs"), "// fixture");
   const exe = (name) => path.join(bin, windows ? name + ".exe" : name);
-  for (const name of ["opencode", "codex", ...(agy ? ["agy"] : [])]) writeFileSync(exe(name), "", { mode: 0o700 });
+  for (const name of ["codex", ...(agy ? ["agy"] : [])]) writeFileSync(exe(name), "", { mode: 0o700 });
+  if (shim) {
+    writeFileSync(path.join(bin, "opencode." + shim), "must not run");
+    const native = path.join(bin, "node_modules/@opencode/cli/bin");
+    mkdirSync(native, { recursive: true });
+    writeFileSync(path.join(native, "opencode.exe"), "");
+  } else {
+    writeFileSync(exe("opencode"), "", { mode: 0o700 });
+  }
 
   // Fake all native probes, including on Windows. No real CLI is on the fixture PATH.
   const probe = path.join(temp, "probe.mjs");
-  writeFileSync(probe, [
-    'import cp from "node:child_process";',
-    'import fs from "node:fs";',
-    'import { syncBuiltinESMExports } from "node:module";',
-    'import path from "node:path";',
-    'cp.spawnSync = (file, args) => {',
-    '  const key = [path.basename(file, ".exe"), ...args].join(" ");',
-    '  const stdout = { "opencode --version": process.env.TEST_VERSION, "agy --version": "1.5.17",',
-    '    "codex queue --help": "--thread --message", "codex app-server --help": "--listen" }[key];',
-    '  if (stdout === undefined) throw new Error("Unexpected executable: " + key);',
-    '  return { status: 0, stdout, stderr: "" };',
-    '};',
-    'const rename = fs.renameSync;',
-    'let calls = 0;',
-    'fs.renameSync = (...args) => {',
-    '  if (++calls === Number(process.env.FAIL_RENAME_AT)) throw new Error("Rename failed");',
-    '  rename(...args);',
-    '};',
-    'syncBuiltinESMExports();',
-  ].join("\n"));
+  writeFileSync(
+    probe,
+    [
+      'import cp from "node:child_process";',
+      'import fs from "node:fs";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      'import path from "node:path";',
+      "cp.spawnSync = (file, args) => {",
+      '  const key = [path.basename(file, ".exe"), ...args].join(" ");',
+      '  const stdout = { "opencode --version": process.env.TEST_VERSION, "agy --version": "1.5.17",',
+      '    "codex queue --help": "--thread --message", "codex app-server --help": "--listen" }[key];',
+      '  if (stdout === undefined) throw new Error("Unexpected executable: " + key);',
+      '  return { status: 0, stdout, stderr: "" };',
+      "};",
+      "const rename = fs.renameSync;",
+      "let calls = 0;",
+      "fs.renameSync = (...args) => {",
+      '  if (++calls === Number(process.env.FAIL_RENAME_AT)) throw new Error("Rename failed");',
+      "  rename(...args);",
+      "};",
+      "syncBuiltinESMExports();",
+    ].join("\n"),
+  );
   const env = { ...process.env, PATH: bin, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: xdg, TEST_VERSION: version };
   function run(args, error, failRenameAt = 0) {
-    const result = spawnSync(process.execPath, [
-      "--disable-warning=ExperimentalWarning", "--import", pathToFileURL(probe).href, path.join(root, "install.mjs"),
-      ...args,
-    ], { env: { ...env, FAIL_RENAME_AT: String(failRenameAt) }, cwd: dir, encoding: "utf8", timeout: 10000 });
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--disable-warning=ExperimentalWarning",
+        "--import",
+        pathToFileURL(probe).href,
+        path.join(root, "install.mjs"),
+        ...args,
+      ],
+      { env: { ...env, FAIL_RENAME_AT: String(failRenameAt) }, cwd: dir, encoding: "utf8", timeout: 10000 },
+    );
     assert.ifError(result.error);
     assert.equal(result.status, error ? 1 : 0, result.stderr + result.stdout);
     if (error) assert.match(result.stderr, error);
@@ -73,33 +100,65 @@ function fixture(t, { agy = false, version = "opencode v2.5.1" } = {}) {
 const oc = ["--target", "opencode"];
 const both = ["--target", "all"];
 
+test("Windows npm shims resolve to the native OpenCode probe", { skip: !windows }, (t) => {
+  for (const shim of ["cmd", "bat", "ps1"]) {
+    const { run, config } = fixture(t, { shim });
+    run(oc);
+    assert.equal(json(config).plugins.length, 1);
+  }
+});
+
+test("all rejects alternate OpenCode agents before writing either host", (t) => {
+  for (const file of ["agent/agydex.md", "agents/team/helper.md", "mode/agydex.md", "modes/custom.md"]) {
+    const { run, dir, config, mcp } = fixture(t, { agy: true });
+    const conflict = path.join(dir, ".opencode", file);
+    mkdirSync(path.dirname(conflict), { recursive: true });
+    const text = file.endsWith("agydex.md") ? "custom" : "---\r\nname: 'agydex'\r\n---\r\ncustom";
+    writeFileSync(conflict, text);
+    run(both, /Custom agydex agent preserved in .*\.md/);
+    assert.equal(read(conflict), text);
+    assert.ok(!existsSync(config) && !existsSync(mcp));
+  }
+});
+
 test("OpenCode-only project install is standalone, repeatable and keeps the database unopened", (t) => {
   const { run, dir, root, plugin, codex, state, config, agent } = fixture(t);
   const args = [...oc, "--workspace", dir, "--state-directory", state, "--default-mode", "cli"];
   assert.match(run(args), /select the agydex agent/);
   assert.equal(existsSync(path.join(dir, ".agents")), false);
   assert.equal(existsSync(path.join(state, "bridge.sqlite")), false);
-  assert.deepEqual(json(config).plugins, [{
-    package: plugin,
-    options: {
-      node: process.execPath, bridge: path.join(root, "mcp.cjs"), stateDb: path.join(state, "bridge.sqlite"),
-      codex, defaultMode: "cli", workspace: dir,
+  assert.deepEqual(json(config).plugins, [
+    {
+      package: plugin,
+      options: {
+        node: process.execPath,
+        bridge: path.join(root, "mcp.cjs"),
+        stateDb: path.join(state, "bridge.sqlite"),
+        codex,
+        defaultMode: "cli",
+        workspace: dir,
+      },
     },
-  }]);
+  ]);
   assert.equal(read(agent), read(path.join(root, "src/agent.opencode.md")));
   assert.match(read(agent), /mode: primary/);
   assert.doesNotMatch(read(agent), /call_mcp_tool|Antigravity/);
   const files = [config, agent];
   const mtimes = files.map((file) => statSync(file).mtimeMs);
   run(args);
-  assert.deepEqual(files.map((file) => statSync(file).mtimeMs), mtimes);
+  assert.deepEqual(
+    files.map((file) => statSync(file).mtimeMs),
+    mtimes,
+  );
 });
 
 test("JSONC comments, existing plugins, relative paths and user option fields survive upgrades", (t) => {
   const { run, dir, plugin, state, config } = fixture(t);
   const file = path.join(dir, "opencode.jsonc");
   const unrelated = '    {"package":"./example","options":{"literal":"// /*,] */","list":[{},true,null,3]}}, // keep';
-  const original = ['\uFEFF{', '  "default_agent": "build",', '  "plugins": [', unrelated, '  ],', '}', ''].join("\r\n");
+  const original = ["\uFEFF{", '  "default_agent": "build",', '  "plugins": [', unrelated, "  ],", "}", ""].join(
+    "\r\n",
+  );
   writeFileSync(file, original);
   run([...oc, "--state-directory", state]);
   assert.equal(existsSync(config), false);

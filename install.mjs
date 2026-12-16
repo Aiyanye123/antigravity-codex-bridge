@@ -52,7 +52,7 @@ function options(argv) {
     args: argv,
     options: {
       global: { type: "boolean" },
-      target: { type: "string", default: "antigravity" },
+      target: { type: "string" },
       workspace: { type: "string" },
       "state-directory": { type: "string" },
       "default-mode": { type: "string" },
@@ -60,7 +60,7 @@ function options(argv) {
     },
   });
   const { global, workspace, target, "state-directory": stateDirectory, "default-mode": mode, help } = values;
-  if (!["antigravity", "opencode", "all"].includes(target))
+  if (target !== undefined && !["antigravity", "opencode", "all"].includes(target))
     throw new Error("--target must be antigravity, opencode or all.");
   if (global && workspace !== undefined) throw new Error("--global cannot be combined with --workspace.");
   if (mode !== undefined && !["app", "cli"].includes(mode)) throw new Error("--default-mode must be app or cli.");
@@ -70,12 +70,18 @@ function options(argv) {
 }
 
 const modeNames = { app: "Codex App mode", cli: "Codex CLI mode" };
+const hostNames = { antigravity: "Antigravity", opencode: "OpenCode" };
 
-async function chooseWithKeys(input, output, initial, draw) {
+function selectedTarget(checked) {
+  return checked.size === 2 ? "all" : checked.values().next().value;
+}
+
+async function chooseWithKeys(input, output, initial, draw, checked) {
   const keys = new PassThrough();
   emitKeypressEvents(keys);
   const wasRaw = Boolean(input.isRaw);
-  let mode = initial;
+  const choices = Object.keys(checked ? hostNames : modeNames);
+  let focus = initial;
   let cancel, onError;
   const clearOptions = () => {
     moveCursor(output, 0, -2);
@@ -86,7 +92,7 @@ async function chooseWithKeys(input, output, initial, draw) {
   input.setRawMode(true);
   try {
     output.write("\x1b[?25l");
-    draw(mode);
+    draw(focus);
     drawn = true;
     return await new Promise((resolve, reject) => {
       const finish = (choice) => {
@@ -101,15 +107,24 @@ async function chooseWithKeys(input, output, initial, draw) {
       keys.on("keypress", (_text, key) => {
         const { name, ctrl } = key;
         if (name === "escape" || (ctrl && name === "c")) return cancel();
-        if (name === "return" || name === "enter") return finish(mode);
-        let next = mode;
-        if (name === "1") next = "app";
-        else if (name === "2") next = "cli";
-        else if (["up", "down", "k", "j", "tab"].includes(name)) next = mode === "app" ? "cli" : "app";
-        if (next === mode) return;
-        mode = next;
+        if (name === "return" || name === "enter") {
+          if (!checked) return finish(focus);
+          if (checked.size) return finish(selectedTarget(checked));
+          clearOptions();
+          draw(focus, "Select at least one host.");
+          return;
+        }
+        if (["up", "down", "k", "j", "tab"].includes(name)) {
+          focus = choices.find((value) => value !== focus);
+        } else if (name === "1" || name === "2" || (checked && name === "space")) {
+          if (name !== "space") focus = choices[Number(name) - 1];
+          if (checked) {
+            if (checked.has(focus)) checked.delete(focus);
+            else checked.add(focus);
+          }
+        } else return;
         clearOptions();
-        draw(mode);
+        draw(focus);
       });
       input.pipe(keys);
     });
@@ -132,18 +147,19 @@ async function chooseWithKeys(input, output, initial, draw) {
   }
 }
 
-async function chooseWithLines(input, output, initial) {
+async function chooseWithLines(input, output, initial, checked) {
   const lines = createInterface({ input, terminal: false });
   const cancel = () => lines.close();
   process.once("SIGINT", cancel);
   try {
     for await (const line of lines) {
       const choice = line.trim();
-      if (choice === "") return initial;
-      if (choice === "1") return "app";
-      if (choice === "2") return "cli";
+      if (choice === "") return checked ? selectedTarget(checked) : initial;
+      if (choice === "1") return checked ? "antigravity" : "app";
+      if (choice === "2") return checked ? "opencode" : "cli";
+      if (checked && /^(?:all|1(?:\s*,\s*|\s+)2|2(?:\s*,\s*|\s+)1)$/i.test(choice)) return "all";
       if (choice === "\x1b" || choice === "\x03") return;
-      output.write("Enter 1 or 2, then press Enter.\n");
+      output.write(checked ? "Enter 1, 2 or all.\n" : "Enter 1 or 2, then press Enter.\n");
     }
   } finally {
     process.off("SIGINT", cancel);
@@ -151,35 +167,51 @@ async function chooseWithLines(input, output, initial) {
   }
 }
 
-async function chooseDefaultMode(current, host) {
+async function chooseOption(initial, current, checked) {
   const input = process.stdin;
   const output = process.stdout;
-  const initial = current ?? "app";
   const raw = typeof input.setRawMode === "function";
   const color = raw && !Object.hasOwn(process.env, "NO_COLOR") && output.hasColors?.();
-  const draw = (selected) => {
-    const rows = Object.entries(modeNames).map(([mode, label], index) => {
-      const active = mode === selected;
-      const row = `${active ? ">" : " "} ${index + 1}. ${label}${mode === current ? " (current)" : ""}`;
+  const draw = (focus, warning = "") => {
+    const rows = Object.entries(checked ? hostNames : modeNames).map(([value, label], index) => {
+      const active = value === focus;
+      const box = checked ? `[${checked.has(value) ? "x" : " "}] ` : "";
+      const suffix = current.has(value) ? " (current)" : "";
+      const row = `${active ? ">" : " "} ${index + 1}. ${box}${label}${suffix}`;
       return active && color ? `\x1b[7m${row}\x1b[0m` : row;
     });
+    if (warning) rows[1] += "  " + warning;
     output.write(rows.join("\n") + "\n");
   };
+  let choice;
+  if (raw) {
+    output.write(
+      checked
+        ? "Move ↑/↓, j/k or Tab. Toggle Space or 1/2. Enter confirms. Esc cancels.\n"
+        : "Use ↑/↓ or 1/2, then Enter. Esc cancels.\n",
+    );
+    choice = await chooseWithKeys(input, output, initial, draw, checked);
+  } else {
+    draw(initial);
+    output.write(
+      checked
+        ? "Enter 1, 2, 1,2 or all. Enter keeps the selection. Ctrl+C cancels.\n"
+        : "Enter 1 or 2, or press Enter to keep the selection. Ctrl+C cancels.\n",
+    );
+    choice = await chooseWithLines(input, output, initial, checked);
+  }
+  if (!choice) throw new Error("Installation cancelled.");
+  return choice;
+}
+
+async function chooseDefaultMode(current, host) {
+  const output = process.stdout;
   output.write(
     "Choose the default Codex mode.\n" +
       "App opens drafts for new chats and queues turns in existing chats.\n" +
       `CLI runs codex app-server with approvals in ${host}.\n`,
   );
-  let mode;
-  if (raw) {
-    output.write("Use ↑/↓ or 1/2, then Enter. Esc cancels.\n");
-    mode = await chooseWithKeys(input, output, initial, draw);
-  } else {
-    draw(initial);
-    output.write("Enter 1 or 2, or press Enter to keep the selection. Ctrl+C cancels.\n");
-    mode = await chooseWithLines(input, output, initial);
-  }
-  if (!mode) throw new Error("Installation cancelled.");
+  const mode = await chooseOption(current ?? "app", new Set([current]));
   output.write(`Selected default mode: ${modeNames[mode]}.\n`);
   return mode;
 }
@@ -226,9 +258,10 @@ function samePath(first, second) {
   }
 }
 
-function findApplication(name) {
+function findApplication(name, resolveShim) {
   const executable = windows ? `${name}.exe` : name;
   let shim = false;
+  let fallback;
   for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
     const entry = windows ? directory.replace(/^"(.*)"$/, "$1") : directory;
     if (!entry || !path.isAbsolute(entry)) continue;
@@ -237,6 +270,12 @@ function findApplication(name) {
       if (statSync(file, { throwIfNoEntry: false })?.isFile()) {
         accessSync(file, constants.X_OK);
         return file;
+      }
+      if (windows && resolveShim && !fallback) {
+        for (const ext of [".cmd", ".bat", ".ps1"]) {
+          fallback = resolveShim(path.join(entry, name + ext));
+          if (fallback) break;
+        }
       }
       if (windows && !shim) {
         shim = [".cmd", ".bat"].some((ext) =>
@@ -247,6 +286,7 @@ function findApplication(name) {
       continue;
     }
   }
+  if (fallback) return fallback;
   if (shim)
     throw new Error(
       `Only a .cmd/.bat shim for ${name} was found on PATH. Install the native ${executable} and check PATH.`,
@@ -266,7 +306,8 @@ function agentPathKey(file) {
 function planAgent(configRoot, stateRoot, previousStateRoot, source = "src/agent.md") {
   const flat = path.join(configRoot, "agents/agydex.md");
   const flatFile = readText(flat);
-  const file = flatFile === undefined && source === "src/agent.md" ? path.join(configRoot, "agents/agydex/agent.md") : flat;
+  const file =
+    flatFile === undefined && source === "src/agent.md" ? path.join(configRoot, "agents/agydex/agent.md") : flat;
   const previous = file === flat ? flatFile : readText(file);
   const text = readText(path.join(root, source));
   if (text === undefined) throw new Error(`Bridge file missing: ${source}`);
@@ -338,7 +379,11 @@ function readAntigravity(configRoot, server, stateDirectory) {
   return { configRoot, mcpPath, previousConfig, config, entry, previousStateRoot };
 }
 
-function planAntigravity({ config, entry, mcpPath, previousConfig }, { node, bridge, stateDb, codex, defaultMode }, project) {
+function planAntigravity(
+  { config, entry, mcpPath, previousConfig },
+  { node, bridge, stateDb, codex, defaultMode },
+  project,
+) {
   const args = [warningFlag, bridge, project, stateDb, codex];
   if (defaultMode === "cli") args.push(defaultMode);
   const tools = Object.fromEntries(
@@ -406,7 +451,8 @@ function applyWrites(writes) {
         failed.push(file);
       }
     }
-    if (failed.length) throw new Error(`${error.message} Rollback incomplete; check: ${failed.join(", ")}`);
+    if (failed.length)
+      throw new Error(`${error.message} Rollback incomplete; check: ${failed.join(", ")}`, { cause: error });
     throw error;
   } finally {
     for (const file of staged) {
@@ -419,8 +465,53 @@ function applyWrites(writes) {
   }
 }
 
+async function chooseHosts(configRoot, server, context, installer) {
+  const current = new Set();
+  const snapshot = new Map();
+  function preview(file) {
+    try {
+      const text = readText(file);
+      snapshot.set(file, text);
+      return text;
+    } catch {
+      // A broken or unreadable unselected host must not block installation.
+      return undefined;
+    }
+  }
+  const mcpPath = path.join(configRoot, "mcp_config.json");
+  try {
+    const entry = readJson(mcpPath, preview(mcpPath)).mcpServers?.codex_bridge;
+    if (isManagedServer(entry, server)) current.add("antigravity");
+  } catch {
+    // Validate the configuration after selection.
+  }
+  if (installer.hasOpenCode({ ...context, readText: preview })) current.add("opencode");
+  const checked = new Set(current);
+  if (!checked.size) {
+    for (const host of Object.keys(hostNames)) {
+      try {
+        if (host === "antigravity") findApplication("agy");
+        else findApplication("opencode", installer.openCodeExecutable);
+        checked.add(host);
+      } catch {
+        // PATH discovery is only a hint. Run version probes after confirmation.
+      }
+    }
+    if (!checked.size) checked.add("antigravity");
+  }
+  process.stdout.write("Choose one or both hosts.\n");
+  const target = await chooseOption(checked.values().next().value, current, checked);
+  for (const [file, before] of snapshot) {
+    const host = file === mcpPath ? "antigravity" : "opencode";
+    if ((target === "all" || target === host) && readText(file) !== before)
+      throw new Error("Configuration changed during installation. Rerun the installer.");
+  }
+  process.stdout.write(`Selected hosts: ${target === "all" ? "Antigravity and OpenCode" : hostNames[target]}.\n`);
+  return target;
+}
+
 async function install(argv) {
-  const { global, workspace, target, stateDirectory, mode: requestedMode, help } = options(argv);
+  const { global, workspace, target: requestedTarget, stateDirectory, mode: requestedMode, help } = options(argv);
   if (help) {
     process.stdout.write(usage + "\n");
     return;
@@ -438,22 +529,31 @@ async function install(argv) {
   const configRoot = global ? path.join(homedir(), ".gemini/config") : path.join(project, ".agents");
   const server = path.join(root, "mcp.cjs");
   if (!statSync(server, { throwIfNoEntry: false })?.isFile()) throw new Error(`Bridge file missing: ${server}`);
+  const interactive = process.stdin.isTTY && process.stdout.isTTY;
+  let target = requestedTarget;
+  if (!interactive) target ??= "antigravity";
+  const context = { root, project: global ? undefined : project, readText, samePath };
+  const openCodeInstaller = target !== "antigravity" && (await import("./src/opencode-install.mjs"));
+  target ??= await chooseHosts(configRoot, server, context, openCodeInstaller);
   const agy = target !== "opencode" && readAntigravity(configRoot, server, stateDirectory);
-  const opencode = target !== "antigravity" && (await import("./src/opencode-install.mjs")).readOpenCode({
-    root, project: global ? undefined : project, readText, samePath,
-  });
-  if (stateDirectory === undefined && agy?.previousStateRoot && opencode?.previousStateRoot &&
-      !samePath(agy.previousStateRoot, opencode.previousStateRoot)) {
+  const opencode = target !== "antigravity" && openCodeInstaller.readOpenCode(context);
+  if (
+    stateDirectory === undefined &&
+    agy?.previousStateRoot &&
+    opencode?.previousStateRoot &&
+    !samePath(agy.previousStateRoot, opencode.previousStateRoot)
+  ) {
     throw new Error("Existing hosts use different bridge databases. Choose one with --state-directory.");
   }
-  const stateRoot = stateDirectory !== undefined
-    ? path.resolve(stateDirectory)
-    : agy?.previousStateRoot ?? opencode?.previousStateRoot ?? path.join(root, ".state");
+  const stateRoot =
+    stateDirectory !== undefined
+      ? path.resolve(stateDirectory)
+      : (agy?.previousStateRoot ?? opencode?.previousStateRoot ?? path.join(root, ".state"));
 
   if (agy && probe(findApplication("agy"), ["--version"]).status !== 0)
     throw new Error("Antigravity version check failed: agy --version.");
   if (opencode) {
-    const version = probe(findApplication("opencode"), ["--version"]);
+    const version = probe(findApplication("opencode", openCodeInstaller.openCodeExecutable), ["--version"]);
     if (version.status !== 0 || !/\bv?2\.\d+\.\d+\b/i.test(`${version.stdout}\n${version.stderr}`))
       throw new Error("OpenCode v2 is required. Check opencode --version.");
   }
@@ -480,7 +580,7 @@ async function install(argv) {
   let agentWrites = planAgents();
   let mode = requestedMode ?? "app";
   const host = agy ? (opencode ? "Antigravity and OpenCode" : "Antigravity") : "OpenCode";
-  if (requestedMode === undefined && process.stdin.isTTY && process.stdout.isTTY) {
+  if (requestedMode === undefined && interactive) {
     const existing = agy?.entry?.args[5] ?? opencode?.defaultMode;
     mode = await chooseDefaultMode(existing === "cli" ? "cli" : undefined, host);
     agentWrites = planAgents();

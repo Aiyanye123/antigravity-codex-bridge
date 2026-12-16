@@ -54,22 +54,26 @@ Windows 上也可以继续使用 PowerShell 7 入口。
 .\Install.ps1 -Global
 ```
 
-如果只想在一个项目配置桥接，从桥接目录运行 `node install.mjs --workspace <路径>` 或 `.\Install.ps1 -Workspace <路径>`。全局和工作区安装都可以在交互终端中省略模式参数，安装器会显示菜单。用上下方向键选择 Codex App 或 CLI 模式，按回车确认。首次安装高亮 App，重装现有 CLI 配置时高亮并标记当前的 CLI 模式。按 Esc 或 Ctrl+C 取消。
+如果只想在一个项目配置桥接，从桥接目录运行 `node install.mjs --workspace <路径>` 或 `.\Install.ps1 -Workspace <路径>`。
 
-脚本可以显式传入 `--default-mode app`、`--default-mode cli`，或使用 PowerShell 的 `-DefaultMode app`、`-DefaultMode cli` 跳过菜单。重定向输入或输出时，省略模式参数会使用 App。
+在交互终端中省略 `--target`（PowerShell 为 `-Target`）时，先选择 Antigravity、OpenCode 或两者。当前作用域已配置的宿主会标记为 `(current)` 并预选。首次安装预选 PATH 中可找到的宿主，都找不到时预选 Antigravity。用 ↑/↓、j/k 或 Tab 移动，空格切换勾选，也可按 1 或 2 直接切换。至少选一项，按回车确认。行输入模式可输入 `1`、`2`、`1,2`、`1 2` 或 `all`，直接回车保留预选。
+
+省略模式参数时，接着用上下方向键选择 Codex App 或 CLI 模式，按回车确认。首次安装高亮 App，重装现有 CLI 配置时高亮并标记当前的 CLI 模式。按 Esc 或 Ctrl+C 取消。
+
+脚本可用 `--target antigravity|opencode|all` 和 `--default-mode app|cli`（PowerShell 为 `-Target` 和 `-DefaultMode`）分别跳过两个菜单。重定向输入或输出时，未指定的宿主和模式分别默认为 Antigravity 和 App。
 
 安装后在目标项目目录运行 `agy --agent agydex`。Antigravity 配置引用安装目录中的文件，请保留该目录。
 
 ### OpenCode v2（按需启用）
 
-OpenCode v2 是可选的第二个宿主，原有安装仍默认使用 Antigravity。请使用 [OpenCode v2.5.1](https://github.com/anomalyco/opencode/releases/tag/v2.5.1)，并在同一台电脑上准备独立的 Node.js 22.13+。明确选择安装范围：
+OpenCode v2 是可选的第二个宿主。请使用 [OpenCode v2.5.1](https://github.com/anomalyco/opencode/releases/tag/v2.5.1)，并在同一台电脑上准备独立的 Node.js 22.13+。明确选择安装范围：
 
 ```sh
 node install.mjs --workspace /path/to/project --target opencode --default-mode cli
 # 或：node install.mjs --global --target opencode --default-mode cli
 ```
 
-`--target all` 配置两个宿主；`--target antigravity` 或省略该参数，保持原安装行为。安装后重启 OpenCode 服务，在目标项目中选择桥接 Agent 再派单。不要把 v1 的 `plugin` 或 `promptAsync` 示例直接用于 v2。配置引用桥接目录，请保留该目录。
+`--target all` 配置两个宿主；`--target antigravity` 只配置 Antigravity。安装后重启 OpenCode 服务，在目标项目中选择桥接 Agent 再派单。不要把 v1 的 `plugin` 或 `promptAsync` 示例直接用于 v2。配置引用桥接目录，请保留该目录。
 
 OpenCode 使用独立的 owner 命名空间。要让两宿主共享 CLI 写入互斥，用现有状态目录选项指向同一机器上的**同一个 SQLite 文件**，不要复制正在使用的库。审批以 Codex 界面或宿主的真实确认提示为准，不从通知内容中推断授权。通知入队不等于模型已答复；没收到通知时，用状态工具核对任务。TUI 中状态未核实的 OpenCode 记录保持可见。
 
@@ -79,6 +83,16 @@ OpenCode 使用独立的 owner 命名空间。要让两宿主共享 CLI 写入�
 
 ```sh
 OPENCODE_TEST_BIN=/absolute/path/to/opencode node --test test/opencode-e2e.test.mjs
+```
+
+Windows 用户在桥接目录打开 PowerShell 7，按下面的示例安装。用 `-Target all` 配置两个宿主，用 `-Target antigravity` 只配置 Antigravity。安装器和可选联调测试都能通过 PATH 上的 npm 启动脚本定位官方包内的原生程序。也可以将 `OPENCODE_TEST_BIN` 设为 `opencode.exe` 的绝对路径。
+
+```powershell
+.\Install.ps1 -Workspace 'C:\Work\MyProject' -Target opencode -DefaultMode cli
+
+# 可选联调测试
+$env:OPENCODE_TEST_BIN = (Get-Command opencode).Source
+node --test test/opencode-e2e.test.mjs
 ```
 
 ### 使用 Codex CLI 模式

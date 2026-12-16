@@ -2,7 +2,22 @@
 // Speak only the stdio MCP subset served by our bundled mcp.cjs. No shell, server-
 // initiated tools, model sampling, or automatic retries of an unconfirmed operation.
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
+
+// MCP frames end at LF only. Decode after assembly so split UTF-8 sequences stay intact.
+function readFrames(stream, receive) {
+  const parts = [];
+  stream.on("data", (chunk) => {
+    let start = 0;
+    for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
+      parts.push(chunk.subarray(start, end));
+      const frame = parts.length === 1 ? parts[0] : Buffer.concat(parts);
+      parts.length = 0;
+      receive(frame.toString("utf8")); // JSON.parse accepts a trailing CR.
+      start = end + 1;
+    }
+    if (start < chunk.length) parts.push(chunk.subarray(start));
+  });
+}
 
 const protocolVersion = "2025-11-25";
 const disconnected = "Bridge disconnected. Check the original task with codex_status before retrying.";
@@ -30,9 +45,7 @@ export class BridgeClient {
     child.on("error", fail);
     child.stdin.on("error", fail);
     child.stdout.on("error", fail);
-    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    lines.on("error", fail);
-    lines.on("line", (line) => {
+    readFrames(child.stdout, (line) => {
       try {
         const message = JSON.parse(line);
         if (message.jsonrpc !== "2.0") throw new Error("Unexpected bridge response.");
@@ -79,12 +92,19 @@ export class BridgeClient {
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject });
       cancel = () => {
-        reject(signal?.reason ?? new Error(`Bridge ${method} timed out. Check codex_status before retrying.`));
+        reject(signal.reason);
         if (!this.failed && method !== "initialize")
           this.#send({ method: "notifications/cancelled", params: { requestId: id } });
       };
       signal?.addEventListener("abort", cancel, { once: true });
-      timer = setTimeout(cancel, timeout);
+      timer = setTimeout(() => {
+        const error = new Error(`Bridge ${method} timed out. Check codex_status before retrying.`);
+        reject(error);
+        if (method !== "tools/call" || this.failed) return;
+        this.#send({ method: "notifications/cancelled", params: { requestId: id } });
+        // A slow tool need not interrupt other sessions. Probe transport only, never replay the call.
+        void this.#request("ping", {}, undefined, 5_000).catch(() => this.close());
+      }, timeout);
       this.#send({ id, method, params });
     }).finally(() => {
       this.#pending.delete(id);
@@ -100,7 +120,11 @@ export class BridgeClient {
       undefined,
       15_000,
     );
-    if (info.protocolVersion !== protocolVersion || info.serverInfo?.name !== "opencode-codex-bridge" || !info.capabilities?.tools)
+    if (
+      info.protocolVersion !== protocolVersion ||
+      info.serverInfo?.name !== "opencode-codex-bridge" ||
+      !info.capabilities?.tools
+    )
       throw new Error("Incompatible bridge. Rebuild mcp.cjs and restart OpenCode.");
     this.#send({ method: "notifications/initialized" });
   }

@@ -54,22 +54,26 @@ The existing PowerShell 7 entry point on Windows accepts the same settings.
 .\Install.ps1 -Global
 ```
 
-To scope the bridge to one project, run `node install.mjs --workspace <path>` or `.\Install.ps1 -Workspace <path>` from the bridge directory. In an interactive terminal, either scope opens a menu when you omit the mode flag. Use the up or down arrow and press Enter to choose Codex App or CLI mode. The menu starts on App for a new install and highlights CLI as the current choice when reinstalling an existing CLI configuration. Press Esc or Ctrl+C to cancel.
+To scope the bridge to one project, run `node install.mjs --workspace <path>` or `.\Install.ps1 -Workspace <path>` from the bridge directory.
 
-For scripts, pass `--default-mode app` or `--default-mode cli` (PowerShell `-DefaultMode app` or `-DefaultMode cli`) to skip the menu. With redirected input or output, omitting the mode flag defaults to App.
+In an interactive terminal, omit `--target` (PowerShell `-Target`) to choose Antigravity, OpenCode or both. Hosts already configured in this scope are marked `(current)` and checked. On a first install, the menu checks hosts found on PATH, or Antigravity if neither is found. Move with ↑/↓, j/k or Tab. Press Space to toggle the highlighted host or 1 or 2 to toggle a host directly. Select at least one and press Enter. In line mode, enter `1`, `2`, `1,2`, `1 2` or `all`, or press Enter to keep the defaults.
+
+If you omit the mode flag, use the up or down arrow and press Enter to choose Codex App or CLI mode next. The menu starts on App for a new install and highlights CLI when reinstalling an existing CLI configuration. Press Esc or Ctrl+C to cancel.
+
+For scripts, use `--target antigravity|opencode|all` and `--default-mode app|cli` (PowerShell `-Target` and `-DefaultMode`) to skip the respective menus. With redirected input or output, the defaults are Antigravity and App.
 
 Start `agy --agent agydex` from the folder where Codex should work. Keep the bridge's installation folder in place because Antigravity references files there.
 
 ### OpenCode v2 (opt-in)
 
-OpenCode v2 is an optional second host; existing installations keep Antigravity as their default. Use [OpenCode v2.5.1](https://github.com/anomalyco/opencode/releases/tag/v2.5.1) and a separate Node.js 22.13+ executable on the same computer. Choose the scope explicitly:
+OpenCode v2 is an optional second host. Use [OpenCode v2.5.1](https://github.com/anomalyco/opencode/releases/tag/v2.5.1) and a separate Node.js 22.13+ executable on the same computer. Choose the scope explicitly:
 
 ```sh
 node install.mjs --workspace /path/to/project --target opencode --default-mode cli
 # Or: node install.mjs --global --target opencode --default-mode cli
 ```
 
-Use `--target all` to configure both hosts and `--target antigravity` (or omit the flag) for the original installer behavior. Restart the OpenCode server after installation, open the target project and select the installed bridge agent before dispatching a task. Do not paste a v1 `plugin` or `promptAsync` example into v2. Keep the bridge directory; local configuration points to it.
+Use `--target all` to configure both hosts and `--target antigravity` for Antigravity alone. Restart the OpenCode server after installation, open the target project and select the installed bridge agent before dispatching a task. Do not paste a v1 `plugin` or `promptAsync` example into v2. Keep the bridge directory; local configuration points to it.
 
 OpenCode tasks use a separate owner namespace in the same bridge state. To preserve cross-host CLI writer protection, point both hosts at the **same physical** SQLite file on the same machine via the existing state directory option. Do not copy the active database. Keep approval decisions in the Codex UI or the host's actual confirmation prompt, not in synthetic notification text. A queued notification is not a model response: use the status tool to check a task when its notification has not arrived. TUI records without verified OpenCode session status remain visible.
 
@@ -79,6 +83,16 @@ Run the optional OpenCode integration check against a downloaded v2.5.1 binary. 
 
 ```sh
 OPENCODE_TEST_BIN=/absolute/path/to/opencode node --test test/opencode-e2e.test.mjs
+```
+
+On Windows, run the following from the bridge directory in PowerShell 7. Use `-Target all` for both hosts or `-Target antigravity` for Antigravity alone. The installer and optional test locate the native executable inside the official npm package through its PATH shim. You can also set `OPENCODE_TEST_BIN` to the absolute path of `opencode.exe`.
+
+```powershell
+.\Install.ps1 -Workspace 'C:\Work\MyProject' -Target opencode -DefaultMode cli
+
+# Optional integration test
+$env:OPENCODE_TEST_BIN = (Get-Command opencode).Source
+node --test test/opencode-e2e.test.mjs
 ```
 
 ### Use Codex CLI mode

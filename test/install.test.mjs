@@ -48,7 +48,16 @@ before(() => {
   sourceAgent = path.join(bridge, "src", "agent.md");
   for (const directory of [path.dirname(sourceAgent), invocation, bin]) mkdirSync(directory, { recursive: true });
   copyFileSync(path.join(repo, "src", "agent.md"), sourceAgent);
-  for (const file of ["install.mjs", "Install.ps1", "mcp.cjs", "core.cjs"]) {
+  mkdirSync(path.join(bridge, "src/opencode-plugin"));
+  for (const file of [
+    "install.mjs",
+    "Install.ps1",
+    "mcp.cjs",
+    "core.cjs",
+    "src/opencode-install.mjs",
+    "src/agent.opencode.md",
+    "src/opencode-plugin/server.ts",
+  ]) {
     copyFileSync(path.join(repo, file), path.join(bridge, file));
   }
   codex = path.join(bin, isWindows ? "codex.exe" : "codex");
@@ -80,7 +89,19 @@ before(() => {
     fileURLToPath(mockTty),
     `
     import assert from "node:assert/strict";
+    import cp from "node:child_process";
+    import { writeFileSync } from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import path from "node:path";
     import { PassThrough } from "node:stream";
+    delete process.env.NODE_OPTIONS;
+    const spawn = cp.spawnSync;
+    cp.spawnSync = (file, ...args) => {
+      if (path.basename(file, ".exe") === "opencode")
+        return { status: 0, stdout: "opencode v2.5.1", stderr: "" };
+      return spawn(file, ...args);
+    };
+    syncBuiltinESMExports();
     const input = new PassThrough();
     input.isTTY = true;
     if (process.env.AGY_TEST_LINE_INPUT !== "true") {
@@ -90,7 +111,11 @@ before(() => {
     Object.defineProperty(process, "stdin", { value: input });
     process.stdout.isTTY = true;
     process.stdout.hasColors = () => true;
-    setImmediate(() => input.write(JSON.parse(process.env.AGY_TEST_KEYS)));
+    const answers = [JSON.parse(process.env.AGY_TEST_KEYS)].flat();
+    input.on("resume", () => setImmediate(() => {
+      if (process.env.AGY_CHANGE_FILE) writeFileSync(process.env.AGY_CHANGE_FILE, "{}");
+      input.write(answers.shift());
+    }));
     process.once("exit", () => {
       assert.ok(!input.isRaw, "raw mode must be restored");
       for (const event of ["data", "end", "error", "keypress"]) assert.equal(input.listenerCount(event), 0, event);
@@ -124,9 +149,10 @@ function install(args, { wrapper = false, cwd = invocation, testEnv = env, error
   const command = wrapper ? pwsh : process.execPath;
   const prefix = wrapper ? ["-NoProfile", "-File", path.join(bridge, "Install.ps1")] : [warning];
   if (keys !== undefined) {
-    prefix.push("--import", mockTty);
+    if (!wrapper) prefix.push("--import", mockTty);
     testEnv = {
       ...testEnv,
+      ...(wrapper && { NODE_OPTIONS: "--import=" + mockTty }),
       AGY_TEST_KEYS: JSON.stringify(keys),
       AGY_TEST_LINE_INPUT: String(lineInput),
       NO_COLOR: "1",
@@ -155,8 +181,75 @@ function files(configRoot) {
 }
 
 function modeInstallArgs(dir) {
-  return ["--workspace", dir, "--state-directory", path.join(scratch, "mode-test-state")];
+  return ["--workspace", dir, "--state-directory", path.join(scratch, "mode-test-state"), "--target", "antigravity"];
 }
+
+test("host keys reject empty selection, move focus and run the mode prompt second", () => {
+  const dir = workspace("host-keys");
+  const args = ["--workspace", dir, "--state-directory", dir + "-state"];
+  const output = install(args, { keys: [" \r\x1b[Bjk\t\x1b[A 21\r", "2\r"] });
+  assert.ok(output.includes("> 1. [x] Antigravity\n  2. [ ] OpenCode"));
+  assert.match(output, /Select at least one host/);
+  assert.ok(output.includes("> 2. [x] OpenCode"));
+  assert.match(output, /Selected hosts: Antigravity\.\s+Choose the default Codex mode/);
+  assert.equal(json(files(path.join(dir, ".agents")).mcp).mcpServers.codex_bridge.args[5], "cli");
+  assert.equal(existsSync(path.join(dir, ".opencode")), false);
+});
+
+test("host defaults prefer current configurations and line input selects one or both hosts", () => {
+  const extra = workspace("opencode-bin");
+  writeFileSync(path.join(extra, isWindows ? "opencode.exe" : "opencode"), "", { mode: 0o700 });
+  const testEnv = { ...env, PATH: [extra, env.PATH].join(path.delimiter) };
+  const dir = workspace("host-lines");
+  const args = ["--workspace", dir, "--state-directory", dir + "-state", "--default-mode", "cli"];
+  const run = (keys) => install(args, { keys, lineInput: true, testEnv });
+  const first = run("2\n");
+  assert.ok(first.includes("[x] Antigravity\n  2. [x] OpenCode"));
+  assert.match(first, /Configured OpenCode in/);
+  assert.ok(!existsSync(path.join(dir, ".agents")));
+  const current = run("\n");
+  assert.ok(current.includes("[ ] Antigravity\n> 2. [x] OpenCode (current)"));
+  assert.match(current, /Configured OpenCode in/);
+  assert.match(run("1\n"), /Configured Antigravity in/);
+  for (const answer of ["1,2", "1 2", "all", ""]) {
+    const both = run(answer + "\n");
+    assert.ok(both.includes("[x] Antigravity (current)\n  2. [x] OpenCode (current)"));
+    assert.match(both, /Configured Antigravity and OpenCode in/);
+  }
+  const broken = path.join(dir, ".opencode/opencode.jsonc");
+  writeFileSync(broken, "{broken");
+  assert.match(run("1\n"), /Configured Antigravity in/);
+  assert.equal(readFileSync(broken, "utf8"), "{broken");
+});
+
+test("host prompt cancels without writes and falls back to Antigravity on an empty PATH", () => {
+  const dir = workspace("host-cancel");
+  for (const keys of ["\x03", "\x1b", "\x03\n"]) {
+    const lineInput = keys.endsWith("\n");
+    const output = install(["--workspace", dir], {
+      keys,
+      lineInput,
+      testEnv: { ...env, PATH: "" },
+      error: /Installation cancelled/,
+    });
+    assert.ok(output.includes("[x] Antigravity\n  2. [ ] OpenCode"));
+    if (!lineInput) assert.ok(output.includes("\x1b[?25h"));
+    assert.doesNotMatch(output, /Choose the default Codex mode/);
+    assert.deepEqual(readdirSync(dir), []);
+  }
+});
+
+test("a selected host changed during the menu is not overwritten", () => {
+  const dir = workspace("host-change");
+  const file = path.join(dir, "opencode.json");
+  install(["--workspace", dir, "--default-mode", "app"], {
+    keys: "12\r",
+    testEnv: { ...env, AGY_CHANGE_FILE: file },
+    error: /Configuration changed/,
+  });
+  assert.equal(readFileSync(file, "utf8"), "{}");
+  assert.deepEqual(readdirSync(dir), ["opencode.json"]);
+});
 
 test("TTY first install offers App on Enter and switches to CLI with Down", (t) => {
   const app = workspace("interactive-app");
@@ -195,7 +288,10 @@ test("TTY Ctrl+C and Esc cancel before any installation writes", () => {
   ]) {
     const dir = workspace(name);
     const state = path.join(scratch, `${name}-state`);
-    const output = install(["--workspace", dir, "--state-directory", state], { keys, error: /Installation cancelled/ });
+    const output = install(["--workspace", dir, "--state-directory", state, "--target", "antigravity"], {
+      keys,
+      error: /Installation cancelled/,
+    });
     assert.match(output, /Choose the default Codex mode/);
     assert.ok(output.includes("\x1b[?25h"));
     assert.doesNotMatch(output, /Selected default mode/);
@@ -330,6 +426,12 @@ test("legacy configuration and SHA-512 fingerprint support App and CLI mode swit
 });
 
 test("PowerShell wrapper forwards scope, relative state, defaults and failure exit code", { skip: !isWindows }, () => {
+  const menu = install(["-Workspace", invocation, "-DefaultMode", "cli"], {
+    wrapper: true,
+    keys: "\x03",
+    error: /Installation cancelled/,
+  });
+  assert.match(menu, /Choose one or both hosts/);
   const profile = path.join(scratch, "wrapper-profile");
   const target = files(path.join(profile, ".gemini/config"));
   const state = "wrapper-state";
