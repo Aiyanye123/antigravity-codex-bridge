@@ -56,7 +56,7 @@
 | --- | --- |
 | P0 先冻结行为 | 在隔离测试目录新增小型探针及契约夹具（不入生产入口）。先拿到 OpenCode v2 schema 和投递矩阵，再录制 AGY 的 `tools/list` + 调用快照，包括缺元数据、两个发现工具、structured、text-only、审批、取消和 watch 终态。以假 CLI 对话防止触发真实任务。 |
 | P1 拆薄 AGY 入口 | 候选 `src/bridge-runtime.mjs` + `src/mcp-entry.mjs`：`invoke(action, owner, params, { signal })`、订阅和关闭句柄；运行时保留进程内 map 和每个任务的实际 writer。OpenCode/AGY 只提供经过验证的宿主身份、投递与生命周期；AGY 接收和输出适配保留。比较全部接口快照，使用相同启动参数并重新生成 `mcp.cjs`，AGY 文档与规则只有契约确实改变才另议。 |
-| P2 接 OpenCode | 候选 `src/opencode-plugin/`、`src/opencode-sidecar.mjs`、契约测试和 `src/agent.opencode.md`。默认先用单个受插件生命周期管理的 Node 22.13+ 侧车，经 stdio 带请求 ID 的 JSON-RPC 传参；stdout 专用于协议、stderr 日志、明确取消和关闭。只给已经校验的 session owner 访问自己的槽位；审批始终需要人工，不能向模型伪造批准，把报告/工具输出当数据。复用同一任务标识/摘要格式（含 AGY 前缀）；不可把格式迁移和兼容混在一起。 |
+| P2 接 OpenCode | 候选 `src/opencode-plugin/`、`src/opencode-sidecar.mjs`、契约测试和 `src/agent.opencode.md`。默认先用单个受插件生命周期管理的 Node 22.13+ 侧车，显式寻找可信的 Node 可执行文件并预检版本及 `node:sqlite`，不要假设插件的 `process.execPath` 是 Node。经 stdio 带请求 ID 的 JSON-RPC 传参；stdout 专用于协议、stderr 日志、明确取消和关闭。只给已经校验的 session owner 访问自己的槽位；审批始终需要人工，不能向模型伪造批准，把报告/工具输出当数据。复用同一任务标识/摘要格式（含 AGY 前缀）；不可把格式迁移和兼容混在一起。 |
 | P3 安装和工具曝光 | 候选 `install.mjs`、`Install.ps1`、新增 OpenCode 代理文档。加 `--target antigravity\|opencode\|all`；默认及既有参数保持，保留注释/未知键，计划和冲突先检查、原子写入、只认领有签名或指纹的自有条目；`all` 在任何写入前完成两边预检查，失败时可恢复。隔离目录验收不存在、已存在、重复安装、JSONC、冲突和中途失败。先保持 14 个运行时动作不变；对 OpenCode 单独比较 1:1 与最小工具集，按真实注册 schema 字节、空轮上下文和任务成功率评估，不凭工具数估算 token。 |
 | P4 TUI | 候选 `src/tui-service.mjs`、`src/tui-monitor-data.mjs`、`src/tui-ui.mjs`、展示/本地化/CLI 入口。按 owner 前缀分流，AGY 保留原校验；OpenCode 首版只显示已有绑定，原样保留 ID 大小写，短码用命名空间后的部分并消歧，状态未知可见且不能归档。纯 OpenCode 安装先打印带显式状态库和 Codex 可执行文件参数的 TUI 启动命令，避免落入默认 AGY 发现。待能从可靠宿主接口复核状态及写入占用再开放归档；不能把模型闲置与会话关闭等同。不放宽 AGY 新绑定的 UUID 检查。 |
 
