@@ -1,4 +1,5 @@
 import { translate } from "./tui-language.mjs";
+import { isOpenCodeOwner } from "./tui-owner.mjs";
 
 export const tabs = [
   { id: "sessions", label: "会话" },
@@ -59,6 +60,7 @@ export function cleanupText(row, t = chinese) {
 }
 
 export function bridgeOpenStatus(row, t = chinese) {
+  if (isOpenCodeOwner(row.owner)) return `OpenCode · ${t("打开状态未知")}`;
   if (row.antigravity?.status === "active") return t("对话已打开");
   if (row.antigravity?.status === "idle") return t("对话未打开");
   return t("打开状态未知");
@@ -66,6 +68,10 @@ export function bridgeOpenStatus(row, t = chinese) {
 
 export function bridgeActivity(row) {
   return row.recent_tasks?.find((task) => task.state === "reported" && task.summary)?.summary || row.antigravity?.title;
+}
+
+export function taskSession(row) {
+  return isOpenCodeOwner(row.owner) ? `${row.session_name} · ${row.owner}` : row.session_name;
 }
 
 export function cliModelText(row, t = chinese) {
@@ -89,7 +95,7 @@ export function rowTitle(board, row, t = chinese, locale = "zh-CN") {
     case "tasks":
       return [
         t(state(row.state)),
-        row.session_name,
+        taskSession(row),
         row.id.slice(0, 8),
         displayTime(row.updated_at ?? row.created_at, locale, t),
         row.summary,
@@ -211,7 +217,7 @@ export function workbenchDetails(board, row, t, locale, plain) {
         wrapped(
           t(
             "绑定会话 {0}",
-            [row.session_name, row.thread_id && `codex://threads/${row.thread_id}`].filter(Boolean).join(" · "),
+            [taskSession(row), row.thread_id && `codex://threads/${row.thread_id}`].filter(Boolean).join(" · "),
           ),
         ),
         wrapped(t("摘要 {0}", plain(row.summary || row.detail) || t("无摘要"))),
@@ -240,7 +246,7 @@ export function workbenchDetails(board, row, t, locale, plain) {
               wrapped(
                 [
                   item.session_name,
-                  item.owner?.slice(0, 8),
+                  isOpenCodeOwner(item.owner) ? item.owner : item.owner?.slice(0, 8),
                   item.task_id?.slice(0, 8),
                   item.state && t(state(item.state)),
                 ]

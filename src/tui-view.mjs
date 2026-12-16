@@ -6,6 +6,7 @@ import {
   cliModelText,
   displayTime,
   tabs,
+  taskSession,
   workbenchDetails,
 } from "./tui-display.mjs";
 import { themes } from "./tui-settings.mjs";
@@ -104,7 +105,7 @@ function rowContent(board, row, t, locale, compact) {
     case "tasks":
       return [
         row.summary || row.session_name,
-        [row.session_name, displayTime(row.updated_at ?? row.created_at, locale, t)].filter(Boolean).join(" · "),
+        [taskSession(row), displayTime(row.updated_at ?? row.created_at, locale, t)].filter(Boolean).join(" · "),
         [
           [chip, "muted"],
           [

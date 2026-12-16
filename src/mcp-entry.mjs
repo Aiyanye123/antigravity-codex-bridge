@@ -56,10 +56,12 @@ const {
   transaction,
   workspacePath,
 } = core;
-const [, , directory, statePath, codex, defaultMode = "app", ...extraArgs] = process.argv;
-if (!["app", "cli"].includes(defaultMode) || extraArgs.length) {
-  throw new Error("Usage: node mcp.cjs <workspace> <state-db> <codex> [app|cli]");
+const [, , directory, statePath, codex, defaultMode = "app", host, ...extraArgs] = process.argv;
+if (!["app", "cli"].includes(defaultMode) || (host !== undefined && host !== "opencode") || extraArgs.length) {
+  throw new Error("Usage: node mcp.cjs <workspace> <state-db> <codex> [app|cli] [opencode]");
 }
+const openCode = host === "opencode";
+const conversation = openCode ? "OpenCode session" : "Antigravity conversation";
 const workspace = workspacePath(directory);
 const database = openDatabase(statePath);
 const stateRoot = statePath === ":memory:" ? null : dirname(resolve(statePath));
@@ -67,7 +69,7 @@ clearExpiredReports(database, stateRoot);
 clearAbandonedLiveProgress(stateRoot);
 const reader = new CodexReader(codex, { cwd: workspace });
 const server = new McpServer(
-  { name: "agy-codex-bridge", version: "0.1.0" },
+  { name: openCode ? "opencode-codex-bridge" : "agy-codex-bridge", version: "0.1.0" },
   {
     instructions: "Use bridge tools directly.",
   },
@@ -105,14 +107,48 @@ const evidenceModeParam = z
   .optional()
   .describe("Execution evidence. compact gives a summary, full includes all retained evidence, and none omits it.");
 
-function conversationOwner(context) {
-  const owner = context._meta?.["antigravity.google/root_conversation_id"];
+const openCodeSession = /^[A-Za-z0-9_-]{1,200}$/u;
+const openCodePrefix = "opencode:";
+
+// Select the host once at process launch. Neither tool arguments nor per-request metadata can switch hosts.
+function conversationOwner(metadata = {}) {
+  const owner = metadata["antigravity.google/root_conversation_id"];
+  const session = metadata["opencode.bridge/session_id"];
+  if (openCode) {
+    if (
+      owner !== undefined ||
+      metadata.owner !== undefined ||
+      typeof session !== "string" ||
+      !openCodeSession.test(session)
+    ) {
+      throw new Error("Expected an OpenCode session ID from the bridge plugin, without an owner override.");
+    }
+    return openCodePrefix + session;
+  }
   if (typeof owner !== "string" || !owner.trim() || owner.length > 200) {
     throw new Error(
       "Antigravity did not provide a conversation ID. Use agy 1.4.4 or later for MCP root conversation metadata.",
     );
   }
+  // Keep legacy IDs verbatim, but never allow a forged AGY ID to address an OpenCode row in the shared DB.
+  if (
+    session !== undefined ||
+    (owner.startsWith(openCodePrefix) && openCodeSession.test(owner.slice(openCodePrefix.length)))
+  ) {
+    throw new Error("An Antigravity conversation cannot use an OpenCode identity.");
+  }
   return owner;
+}
+
+// Both hosts share these handlers and their per-process writer/watch state. Discovery has no conversation owner.
+function registerConversationTool(name, config, handler) {
+  const { inputSchema } = config;
+  if (openCode && !(inputSchema instanceof z.ZodObject)) {
+    config = { ...config, inputSchema: z.strictObject(inputSchema) };
+  }
+  server.registerTool(name, config, (args, { _meta, signal }) =>
+    handler(args, { owner: conversationOwner(_meta), signal }),
+  );
 }
 
 function assertRunning() {
@@ -123,9 +159,14 @@ function taskById(owner, id) {
   return database.prepare("SELECT * FROM tasks WHERE owner = ? AND id = ?").get(owner, id);
 }
 
-function taskInSession(owner, id, sessionName) {
+function requireTask(owner, id) {
   const task = taskById(owner, id);
-  if (!task) throw new Error("This Antigravity conversation has no such bridge task.");
+  if (!task) throw new Error(`This ${conversation} has no such bridge task.`);
+  return task;
+}
+
+function taskInSession(owner, id, sessionName) {
+  const task = requireTask(owner, id);
   if (task.session_name !== sessionName)
     throw new Error(`This task belongs to session ${task.session_name}. Specify that session.`);
   return task;
@@ -654,8 +695,7 @@ async function waitForResult(owner, taskId, waitSeconds, interval, signal, draft
   const draftDeadline = Math.min(deadline, startedAt + draftWindowMs);
   for (;;) {
     signal.throwIfAborted();
-    let task = taskById(owner, taskId);
-    if (!task) throw new Error("This Antigravity conversation has no such bridge task.");
+    let task = requireTask(owner, taskId);
     if (releaseAbandonedWriter(database, task)) task = taskById(owner, taskId);
     if (waitingForUser.has(task.state)) return task;
     if (task.writer_pid) {
@@ -687,15 +727,14 @@ async function waitForResult(owner, taskId, waitSeconds, interval, signal, draft
   }
 }
 
-server.registerTool(
+registerConversationTool(
   "bind",
   {
     description:
       "Bind a local Codex chat by link or UUID explicitly supplied by the user. Look up the chat and its directory without dispatching a task.",
     inputSchema: { session: z.string().min(1).max(200), session_name: sessionNameParam },
   },
-  async ({ session, session_name: sessionName = defaultSession }, context) => {
-    const owner = conversationOwner(context);
+  async ({ session, session_name: sessionName = defaultSession }, { owner }) => {
     const threadId = threadIdFrom(session);
     const thread = await readThread(threadId);
     const worktree = await inspectWorktree(thread.directory);
@@ -720,16 +759,14 @@ server.registerTool(
   },
 );
 
-server.registerTool(
+registerConversationTool(
   "unbind",
   {
-    description:
-      "When the user asks to unbind, clear the Codex target and pending binding for this Antigravity conversation. Dispatched tasks remain available.",
+    description: `When the user asks to unbind, clear the Codex target and pending binding for this ${conversation}. Dispatched tasks remain available.`,
     inputSchema: { session_name: sessionNameParam },
   },
-  async ({ session_name: sessionName = defaultSession }, context) => {
+  async ({ session_name: sessionName = defaultSession }, { owner }) => {
     assertRunning();
-    const owner = conversationOwner(context);
     const binding = transaction(database, () => {
       assertNoDirectWriter(database, owner, sessionName);
       return database
@@ -748,7 +785,7 @@ server.registerTool(
   },
 );
 
-server.registerTool(
+registerConversationTool(
   "submit",
   {
     description: `Dispatch to the target parallel session. New chats default to ${defaultMode}. app opens a draft for a new chat or queues the task in an existing chat. cli starts a Codex CLI turn. Existing bindings keep their saved mode until explicitly changed or moved to the App queue. Use worktree to isolate a new chat.`,
@@ -834,10 +871,9 @@ server.registerTool(
       image_paths: imagePaths = [],
       file_paths: filePaths = [],
     },
-    context,
+    { owner },
   ) => {
     assertRunning();
-    const owner = conversationOwner(context);
     const binding = getBinding(database, owner, sessionName);
     if (bindSession && (newChat || isolated || followUpTaskId)) {
       throw new Error("bind_session cannot be combined with new_chat: true, worktree: true, or follow_up_task_id.");
@@ -1009,11 +1045,10 @@ function directProgress(task) {
   return { available: false, reason: ongoing.has(task.state) ? "no_active_connection" : "not_running" };
 }
 
-server.registerTool(
+registerConversationTool(
   "status",
   {
-    description:
-      "Check a task in this Antigravity conversation. include_progress=true includes the CLI progress snapshot from this process. report_mode=summary gives a summary and full gives the full reply or a report file. Waits up to 25 seconds.",
+    description: `Check a task in this ${conversation}. include_progress=true includes the CLI progress snapshot from this process. report_mode=summary gives a summary and full gives the full reply or a report file. Waits up to 25 seconds.`,
     inputSchema: {
       task_id: z.string().uuid().optional(),
       session_name: sessionNameParam,
@@ -1039,9 +1074,8 @@ server.registerTool(
       include_bindings: includeBindings = taskId === undefined,
       include_progress: includeProgress = false,
     },
-    context,
+    { owner, signal },
   ) => {
-    const owner = conversationOwner(context);
     taskId ??= database
       .prepare("SELECT id FROM tasks WHERE owner = ? AND session_name = ? ORDER BY rowid DESC LIMIT 1")
       .get(owner, sessionName)?.id;
@@ -1063,7 +1097,7 @@ server.registerTool(
       });
     }
     taskInSession(owner, taskId, sessionName);
-    await waitForResult(owner, taskId, waitSeconds, 2000, context.signal);
+    await waitForResult(owner, taskId, waitSeconds, 2000, signal);
     const overview = includeBindings
       ? {
           ...(await bindingStatus(database, owner, readThread, sessionName)),
@@ -1083,7 +1117,7 @@ server.registerTool(
   },
 );
 
-server.registerTool(
+registerConversationTool(
   "list_tasks",
   {
     description:
@@ -1102,9 +1136,8 @@ server.registerTool(
       all_sessions: allSessions = false,
       include_worktrees: includeWorktrees = false,
     },
-    context,
+    { owner },
   ) => {
-    const owner = conversationOwner(context);
     if (allSessions && sessionName !== undefined)
       throw new Error("all_sessions: true cannot be combined with session_name.");
     const bindings = await bindingOverview(owner, !includeWorktrees);
@@ -1116,20 +1149,18 @@ server.registerTool(
   },
 );
 
-server.registerTool(
+registerConversationTool(
   "recent_replies",
   {
-    description:
-      "Read recent final replies from the Codex chat bound to this Antigravity conversation. Defaults to three, up to six. No task is needed and the chat is not continued.",
+    description: `Read recent final replies from the Codex chat bound to this ${conversation}. Defaults to three, up to six. No task is needed and the chat is not continued.`,
     inputSchema: z.strictObject({ limit: z.number().int().min(1).max(6).optional(), session_name: sessionNameParam }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
-  async ({ limit = 3, session_name: sessionName = defaultSession }, context) => {
-    const owner = conversationOwner(context);
+  async ({ limit = 3, session_name: sessionName = defaultSession }, { owner, signal }) => {
     const current = () => getBinding(database, owner, sessionName)?.thread_id;
     const threadId = current();
     if (!threadId) throw new Error("Bind the Codex chat before reading its replies.");
-    const replies = await recentReplies(reader, threadId, limit, context.signal);
+    const replies = await recentReplies(reader, threadId, limit, signal);
     if (current() !== threadId) throw new Error("The binding changed during the read. Verify the chat and retry.");
     return textReply({ session_name: sessionName, thread_id: threadId, replies });
   },
@@ -1161,36 +1192,34 @@ server.registerTool(
   async (options) => reply(await listCodexThreads(reader, workspace, options)),
 );
 
-server.registerTool(
+registerConversationTool(
   "dismiss",
   {
     description:
       "Use when the user explicitly asks to discard a draft or stop tracking. Stops local tracking. A dispatched task may still run in Codex App.",
     inputSchema: { task_id: z.string().uuid() },
   },
-  async ({ task_id: id }, context) => {
+  async ({ task_id: id }, { owner, signal }) => {
     assertRunning();
-    const owner = conversationOwner(context);
-    const task = taskById(owner, id);
-    if (task?.state === "awaiting_send" && hasStagedAttachments(task)) {
-      await waitForResult(owner, id, 0, 0, context.signal);
+    const task = requireTask(owner, id);
+    if (task.state === "awaiting_send" && hasStagedAttachments(task)) {
+      await waitForResult(owner, id, 0, 0, signal);
     }
     dismissTask(database, owner, id);
     return reportStatus(taskById(owner, id));
   },
 );
 
-server.registerTool(
+registerConversationTool(
   "resume_draft",
   {
     description:
       "When the user explicitly asks to resume an unsent first task, reopen its draft with the original marker and directory. The user still needs to send it.",
     inputSchema: { task_id: z.string().uuid(), session_name: sessionNameParam },
   },
-  async ({ task_id: id, session_name: sessionName = defaultSession }, context) => {
-    const owner = conversationOwner(context);
+  async ({ task_id: id, session_name: sessionName = defaultSession }, { owner, signal }) => {
     taskInSession(owner, id, sessionName);
-    const task = await waitForResult(owner, id, 0, 0, context.signal);
+    const task = await waitForResult(owner, id, 0, 0, signal);
     assertRunning();
     const binding = getBinding(database, owner, sessionName);
     if (
@@ -1239,8 +1268,7 @@ function connectedDirectRun(task) {
 
 function activeDirectRun(owner, taskId) {
   assertRunning();
-  const task = taskById(owner, taskId);
-  if (!task) throw new Error("This Antigravity conversation has no such bridge task.");
+  const task = requireTask(owner, taskId);
   const run = connectedDirectRun(task);
   if (!run) {
     throw new Error("This bridge has no running CLI turn for the task. Check the task status first.");
@@ -1248,34 +1276,33 @@ function activeDirectRun(owner, taskId) {
   return run;
 }
 
-server.registerTool(
+registerConversationTool(
   "steer",
   {
     description: "Adjust a running CLI turn at the user's direction without starting a new turn.",
     inputSchema: { task_id: z.string().uuid(), prompt: z.string().trim().min(1).max(12000) },
   },
-  async ({ task_id: taskId, prompt }, context) => {
-    const run = activeDirectRun(conversationOwner(context), taskId);
+  async ({ task_id: taskId, prompt }, { owner }) => {
+    const run = activeDirectRun(owner, taskId);
     const result = await run.steer(prompt);
     return reply({ task_id: taskId, turn_id: result.turnId, steered: true });
   },
 );
 
-server.registerTool(
+registerConversationTool(
   "interrupt",
   {
     description: "Interrupt a running CLI turn at the user's request and wait for Codex to confirm the final status.",
     inputSchema: { task_id: z.string().uuid() },
   },
-  async ({ task_id: taskId }, context) => {
-    const owner = conversationOwner(context);
+  async ({ task_id: taskId }, { owner, signal }) => {
     const run = activeDirectRun(owner, taskId);
     await run.interrupt();
     const timer = new AbortController();
     try {
       await Promise.race([
         run.finished,
-        delay(20000, undefined, { signal: AbortSignal.any([context.signal, timer.signal]) }),
+        delay(20000, undefined, { signal: AbortSignal.any([signal, timer.signal]) }),
       ]);
     } finally {
       timer.abort();
@@ -1285,7 +1312,7 @@ server.registerTool(
   },
 );
 
-server.registerTool(
+registerConversationTool(
   "approve",
   {
     description:
@@ -1297,15 +1324,14 @@ server.registerTool(
       answers: z.record(z.string(), z.array(z.string().max(12000))).optional(),
     },
   },
-  async ({ task_id: taskId, request_id: requestId, decision, answers }, context) => {
-    const owner = conversationOwner(context);
+  async ({ task_id: taskId, request_id: requestId, decision, answers }, { owner }) => {
     const run = activeDirectRun(owner, taskId);
     await run.approve(requestId, decision, answers);
     return reportStatus(taskById(owner, taskId), null, { resolved_request_id: requestId });
   },
 );
 
-server.registerTool(
+registerConversationTool(
   "watch",
   {
     description:
@@ -1322,17 +1348,15 @@ server.registerTool(
       report_mode: reportMode = "summary",
       evidence_mode: evidenceMode = reportMode === "full" ? "none" : "compact",
     },
-    context,
+    { owner, signal },
   ) => {
-    const owner = conversationOwner(context);
-    const task = taskById(owner, taskId);
-    if (!task) throw new Error("This Antigravity conversation has no such bridge task.");
+    const task = requireTask(owner, taskId);
     const report = { reportMode, evidenceMode };
-    if (!ongoing.has(task.state)) return completedWatch(task, context.signal, report);
+    if (!ongoing.has(task.state)) return completedWatch(task, signal, report);
     if (watching.has(taskId)) return reportStatus(task, "already_watching");
     watching.add(taskId);
     try {
-      const result = await waitForResult(owner, taskId, 3600, 5000, context.signal, draftWatchMs);
+      const result = await waitForResult(owner, taskId, 3600, 5000, signal, draftWatchMs);
       if (waitingForUser.has(result.state)) return reportStatus(result, "action_required");
       if (result.execution_mode === "cli" && result.state === "dispatch_unknown")
         return reportStatus(result, "unconfirmed");
@@ -1342,7 +1366,7 @@ server.registerTool(
       }
       if (ongoing.has(result.state))
         return reportStatus(result, "timed_out", {}, { reportMode: "summary", evidenceMode });
-      return completedWatch(result, context.signal, report);
+      return completedWatch(result, signal, report);
     } finally {
       watching.delete(taskId);
     }

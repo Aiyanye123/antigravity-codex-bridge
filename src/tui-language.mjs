@@ -118,6 +118,8 @@ const english = {
   "Antigravity 对话仍打开，无法归档。": "Close the Antigravity chat before archiving.",
   "无法确认 Antigravity 对话已关闭，无法归档。":
     "Could not verify the Antigravity chat is closed. Archiving is unavailable.",
+  "无法确认 OpenCode 对话已关闭，无法归档。":
+    "Could not verify the OpenCode chat is closed. Archiving is unavailable.",
   "桥接会话仍有任务、草稿或占用，无法归档。": "This bridge session still has an active task, draft, or reservation.",
   重开草稿: "Reopen draft",
   停止跟踪: "Stop tracking",

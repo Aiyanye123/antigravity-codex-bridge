@@ -520,6 +520,7 @@ test("first-time binding candidates require a saved agydex conversation in scope
       [linkedOwner, linked, "agydex", "active", null],
       [randomUUID(), workspace, "other-agent", "active", null],
       [randomUUID(), workspace, null, "active", null],
+      ["opencode:ses_forged", workspace, "agydex", "idle", null],
       [closedOwner, workspace, "agydex", "idle", null],
       [randomUUID(), scratch, "agydex", "active", null],
       [randomUUID(), workspace, "agydex", "active", rootOwner],
@@ -551,6 +552,86 @@ test("first-time binding candidates require a saved agydex conversation in scope
   );
   assert.deepEqual(await service.sessions(), []);
   assert.equal(db.prepare("SELECT COUNT(*) AS total FROM bindings").get().total, 0);
+});
+
+test("OpenCode owners stay case-sensitive and never inherit Antigravity status or archive permission", async (t) => {
+  const stateDb = join(scratch, "mixed-hosts.sqlite");
+  const db = core.openDatabase(stateDb);
+  t.after(() => db.close());
+  const owner = "opencode:ses_AbCdE123";
+  const other = "opencode:ses_AbCde123";
+  const agy = randomUUID();
+  const thread = randomUUID();
+  core.saveBinding(db, owner, "default", thread, null, workspace, null);
+  let probes = 0;
+  let status = "idle";
+  const service = openTuiService(
+    { stateDb, workspace, codex: "unused", defaultMode: "app" },
+    {
+      readOnly: true,
+      reader: {
+        close() {},
+        async read(_, { threadId }) {
+          return { thread: { id: threadId, cwd: workspace, name: "Shared thread" } };
+        },
+      },
+      async readConversations() {
+        probes++;
+        return new Map([
+          [agy, { status, title: "AGY" }],
+          [owner.toLowerCase(), { status: "idle", title: "Not an OpenCode conversation" }],
+        ]);
+      },
+    },
+  );
+  t.after(() => service.close());
+  const list = () => service.sessions({ includeAntigravity: true });
+  const [only] = await list();
+  assert.equal(only.owner_short, "opencode:ses_AbCd");
+  await service.refreshAntigravity();
+  await assert.rejects(service.checkSessionArchive(only), /OpenCode/u);
+  assert.equal(probes, 0);
+  await assert.rejects(service.selectSlot("opencode:ses_unknown", "default", { allowNew: true }), /找不到/u);
+
+  core.saveBinding(db, other, "default", randomUUID(), null, workspace, null);
+  core.saveBinding(db, agy, "default", thread, null, workspace, null);
+  const mixed = await list();
+  const legacy = mixed.find((row) => row.owner === agy);
+  assert.equal(legacy.antigravity.status, "idle");
+  assert.equal(legacy.owner_short, agy.slice(0, 8));
+  const openCode = mixed.filter((row) => row.owner !== agy);
+  assert.deepEqual(openCode.map((row) => row.owner_short), ["opencode:ses_AbCdE", "opencode:ses_AbCde"]);
+  for (const row of openCode) {
+    assert.equal(row.antigravity, undefined);
+    assert.equal((await service.selectSlot(row.owner_short, "default")).owner, row.owner);
+    await assert.rejects(service.checkSessionArchive(row), /OpenCode/u);
+  }
+  await assert.rejects(service.selectSlot(only.owner_short, "default"), /多个/u);
+  assert.equal(probes, 1);
+  await service.checkSessionArchive(legacy);
+  status = "active";
+  await assert.rejects(service.checkSessionArchive(legacy), /Antigravity 对话仍打开/u);
+  status = "idle";
+  addTask(db, { owner, thread, state: "running" });
+  await assert.rejects(service.checkSessionArchive(legacy), /仍有任务/u);
+  const snapshot = service.poll("sessions", mixed, 50);
+  assert.equal(snapshot.rows.find((row) => row.owner === agy).busy, true);
+  assert.equal(snapshot.rows.find((row) => row.owner === owner).antigravity, undefined);
+
+  const monitor = openMonitorData({ workspace, stateDb });
+  t.after(() => monitor.close());
+  assert.deepEqual(
+    monitor.read().managers.map((manager) => manager.label).sort(),
+    [`Antigravity · ${agy.slice(0, 8)}`, "OpenCode · ses_AbCdE", "OpenCode · ses_AbCde"],
+  );
+  const io = terminal(140, 36);
+  const ui = runTui(baseUi, { workspace, stateDb }, { ...io, startupView: "monitor", openMonitor: () => monitor });
+  t.after(async () => {
+    await io.send("\x03");
+    await ui;
+  });
+  await waitFrame(io, /OpenCode · ses_AbCdE/u);
+  assert.doesNotMatch(io.frame(), /Antigravity · OpenCode/u);
 });
 
 const csiPrefix = "\x1b\\[";
@@ -643,6 +724,39 @@ function openUi(io, service = baseUi, clipboard, sampleBackground, sampleLogo) {
     { ...io, clipboard, sampleBackground, sampleLogo, pollInterval: 0 },
   );
 }
+
+test("an archived OpenCode row with unknown status stays visible and cannot be hidden", async (t) => {
+  const io = terminal(140, 36);
+  const stateDb = join(scratch, "archived-opencode.sqlite");
+  const owner = "opencode:ses_AbCd123";
+  const archivedBridgeSessions = [JSON.stringify([stateDb, owner, "default"])];
+  saveSettings(io.settingsFile, { ...defaultSettings, language: "en", startup: "sessions", archivedBridgeSessions });
+  const row = {
+    owner,
+    owner_short: "opencode:ses_AbCd",
+    session_name: "default",
+    thread_id: randomUUID(),
+    name: "OpenCode fixture",
+    execution_mode: "cli",
+    recent_tasks: [],
+    antigravity: { status: "idle" }, // A stale host annotation must not grant archive permission.
+    workspace,
+  };
+  const ui = runTui(
+    { ...baseUi, sessions: async () => [row] },
+    { workspace, stateDb, defaultMode: "cli" },
+    { ...io, pollInterval: 0 },
+  );
+  t.after(async () => {
+    await io.send("\x03");
+    await ui;
+  });
+  await waitFrame(io, /OpenCode fixture/u);
+  assert.match(io.frame(), /OpenCode · Open status unknown/u);
+  await click(io, "Archive session");
+  assert.match(io.frame(), /Could not verify the OpenCode chat is closed/u);
+  assert.deepEqual(loadSettings(io.settingsFile).settings.archivedBridgeSessions, archivedBridgeSessions);
+});
 
 test("terminal input handles wide graphemes, split SGR reports and command parsing", () => {
   const text = "中Ａa\u0301𠀀👩‍💻";

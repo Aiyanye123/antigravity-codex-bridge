@@ -10,6 +10,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   symlinkSync,
   utimesSync,
@@ -48,6 +49,7 @@ after(() => {
   if (!scratch) return;
   assert.equal(path.dirname(scratch), scratchRoot);
   assert.ok(path.basename(scratch).startsWith("bridge-test-"));
+  if (process.platform !== "win32") return rmSync(scratch, { recursive: true, force: true });
   execFileSync(
     "pwsh",
     [

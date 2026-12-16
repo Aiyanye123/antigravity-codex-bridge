@@ -20,6 +20,7 @@ import { logoCache } from "./tui-logo.mjs";
 import { serviceMessage, translate } from "./tui-language.mjs";
 import { openMonitorData } from "./tui-monitor-data.mjs";
 import { createMonitor } from "./tui-monitor.mjs";
+import { assertConversationClosed, isOpenCodeOwner } from "./tui-owner.mjs";
 
 const commands = [
   ["home", "返回首页"],
@@ -353,7 +354,7 @@ export async function runTui(
   }
 
   function hiddenByArchive(row) {
-    return !row.busy && row.antigravity?.status === "idle" && isArchived(row);
+    return !isOpenCodeOwner(row.owner) && !row.busy && row.antigravity?.status === "idle" && isArchived(row);
   }
 
   function menuEntries(value) {
@@ -1050,8 +1051,7 @@ export async function runTui(
         return chooseSessionModel(row);
       case "archiveSession":
         requireRow(row, "sessions");
-        if (row.antigravity?.status === "active") throw new Error("Antigravity 对话仍打开，无法归档。");
-        if (row.antigravity?.status !== "idle") throw new Error("无法确认 Antigravity 对话已关闭，无法归档。");
+        assertConversationClosed(row.owner, row.antigravity?.status);
         if (row.busy) throw new Error("桥接会话仍有任务、草稿或占用，无法归档。");
         return confirm(
           t("归档 {0}（{1}）？", row.session_name, row.owner_short),

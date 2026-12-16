@@ -29,6 +29,7 @@ import {
   worktreeOverview,
 } from "./worktree.mjs";
 import { displayCommand } from "./tui-command.mjs";
+import { assertConversationClosed, isOpenCodeOwner, ownerCodes } from "./tui-owner.mjs";
 
 const {
   bindingWorktree,
@@ -143,7 +144,7 @@ function agydexConversations(indexPath, conversations, scope) {
     const eligible = [];
     for (const row of rows) {
       const owner = row.conversation_id?.toLowerCase();
-      if (!conversations.has(owner)) continue;
+      if (isOpenCodeOwner(owner) || !conversations.has(owner)) continue;
       const directory = conversationWorkspace(row.workspace_uris, scope);
       if (directory) eligible.push({ owner, workspace: directory });
     }
@@ -272,6 +273,7 @@ export function openTuiService(
   let cachedScope;
   let threadNames = new Map();
   let conversations = new Map();
+  let hasAntigravitySessions = false;
   let pollDb;
   let dataVersion;
   let lastPoll;
@@ -374,16 +376,8 @@ export function openTuiService(
     for (const { owner, workspace } of discovered) {
       if (!seen.has(JSON.stringify([owner, defaultSession]))) add(owner, defaultSession, null, workspace);
     }
-    const owners = [...new Set(result.map((row) => row.owner))];
-    for (const row of result) {
-      let length = 8;
-      while (
-        length < row.owner.length &&
-        owners.some((owner) => owner !== row.owner && owner.startsWith(row.owner.slice(0, length)))
-      )
-        length++;
-      row.owner_short = row.owner.slice(0, length);
-    }
+    const codes = ownerCodes(result);
+    for (const row of result) row.owner_short = codes.get(row.owner);
     return result;
   }
 
@@ -392,7 +386,9 @@ export function openTuiService(
       SELECT ${taskColumns}${includeDetails ? ", tool_results_json" : ""}
       FROM tasks WHERE owner = ? AND session_name = ? ORDER BY rowid DESC LIMIT 3
     `);
-    return slots(scope, { db, includeDetails, local, discovered }).map((row) => ({
+    const rows = slots(scope, { db, includeDetails, local, discovered });
+    hasAntigravitySessions = rows.some((row) => !isOpenCodeOwner(row.owner));
+    return rows.map((row) => ({
       ...row,
       recent_tasks: recent.all(row.owner, row.session_name).map((task) => taskSummary(stateRoot, task, findReport)),
     }));
@@ -400,7 +396,7 @@ export function openTuiService(
 
   function withSessionNames(rows) {
     return rows.map((row) => {
-      const antigravity = conversations.get(row.owner.toLowerCase());
+      const antigravity = !isOpenCodeOwner(row.owner) && conversations.get(row.owner.toLowerCase());
       return {
         ...row,
         ...(antigravity && { antigravity }),
@@ -418,12 +414,16 @@ export function openTuiService(
     includeNew = false,
     refreshScope = true,
   } = {}) {
-    const [scope, latestConversations] = await Promise.all([
+    // Only explicit first-time binding discovery needs agy before we know the owners.
+    const [scope, candidates] = await Promise.all([
       refreshScope || !cachedScope ? workspaceScope() : cachedScope,
-      includeAntigravity || includeNew ? readConversations(config.workspace) : conversations,
+      includeNew ? readConversations(config.workspace) : null,
     ]);
-    const discovered = includeNew ? agydexConversations(conversationIndex, latestConversations, scope) : [];
+    const discovered = includeNew ? agydexConversations(conversationIndex, candidates, scope) : [];
     const rows = sessionRows(scope, { includeDetails, discovered });
+    const latestConversations =
+      candidates ??
+      (includeAntigravity && hasAntigravitySessions ? await readConversations(config.workspace) : conversations);
     const ids = [...new Set(rows.map((row) => row.thread_id).filter(Boolean))];
     threadNames = new Map(
       await Promise.all(
@@ -441,6 +441,7 @@ export function openTuiService(
   }
 
   async function refreshAntigravity() {
+    if (!hasAntigravitySessions) return;
     const previous = conversations;
     const latest = await readConversations(config.workspace);
     if (conversations !== previous || isDeepStrictEqual(previous, latest)) return;
@@ -449,10 +450,8 @@ export function openTuiService(
   }
 
   async function checkSessionArchive(slot) {
-    const latest = await readConversations(config.workspace);
-    const status = latest.get(slot.owner.toLowerCase())?.status;
-    if (status === "active") throw new Error("Antigravity 对话仍打开，无法归档。");
-    if (status !== "idle") throw new Error("无法确认 Antigravity 对话已关闭，无法归档。");
+    const latest = isOpenCodeOwner(slot.owner) ? null : await readConversations(config.workspace);
+    assertConversationClosed(slot.owner, latest?.get(slot.owner.toLowerCase())?.status);
     const current = getBinding(database, slot.owner, slot.session_name);
     if (!isDeepStrictEqual(current ? { ...current } : null, slot.binding)) throw new Error(changed);
     const threadIds = JSON.stringify(current?.thread_id ? [current.thread_id] : []);
@@ -481,7 +480,7 @@ export function openTuiService(
       return { owner: id, session_name: sessionName, binding: null };
     }
     if (matches.length > 1)
-      throw new Error("有多个 Antigravity 对话匹配，请用 --owner 指定会话列表中的短码或完整 ID。");
+      throw new Error("有多个宿主对话匹配，请用 --owner 指定会话列表中的短码或完整 ID。");
     throw new Error("在当前工作区找不到这个会话。请先运行 sessions 确认会话名和短码。");
   }
 

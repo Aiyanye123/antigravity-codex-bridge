@@ -60,6 +60,27 @@ Windows 上也可以继续使用 PowerShell 7 入口。
 
 安装后在目标项目目录运行 `agy --agent agydex`。Antigravity 配置引用安装目录中的文件，请保留该目录。
 
+### OpenCode v2（按需启用）
+
+OpenCode v2 是可选的第二个宿主，原有安装仍默认使用 Antigravity。请使用 [OpenCode v2.5.1](https://github.com/anomalyco/opencode/releases/tag/v2.5.1)，并在同一台电脑上准备独立的 Node.js 22.13+。明确选择安装范围：
+
+```sh
+node install.mjs --workspace /path/to/project --target opencode --default-mode cli
+# 或：node install.mjs --global --target opencode --default-mode cli
+```
+
+`--target all` 配置两个宿主；`--target antigravity` 或省略该参数，保持原安装行为。安装后重启 OpenCode 服务，在目标项目中选择桥接 Agent 再派单。不要把 v1 的 `plugin` 或 `promptAsync` 示例直接用于 v2。配置引用桥接目录，请保留该目录。
+
+OpenCode 使用独立的 owner 命名空间。要让两宿主共享 CLI 写入互斥，用现有状态目录选项指向同一机器上的**同一个 SQLite 文件**，不要复制正在使用的库。审批以 Codex 界面或宿主的真实确认提示为准，不从通知内容中推断授权。通知入队不等于模型已答复；没收到通知时，用状态工具核对任务。TUI 中状态未核实的 OpenCode 记录保持可见。
+
+安装后的桥接会把实际任务派给 Codex；这和开发验证不同。运行无额度验证时，用独立临时工作区、配置与状态目录，并使用假的 Codex 可执行文件。
+
+用已下载的 v2.5.1 可执行文件运行可选联调测试。它只使用本地假模型和临时状态，不需要登录 Codex：
+
+```sh
+OPENCODE_TEST_BIN=/absolute/path/to/opencode node --test test/opencode-e2e.test.mjs
+```
+
 ### 使用 Codex CLI 模式
 
 通过 SSH 或在没有图形界面的主机上使用时，安装 Codex CLI 后运行 `node install.mjs --global --default-mode cli`。Windows PowerShell 入口是 `.\Install.ps1 -Global -DefaultMode cli`。要恢复 Codex App 模式作为默认值，在相同安装范围重新运行安装器并指定 `--default-mode app` 或 `-DefaultMode app`，再重启 Antigravity。默认模式适用于新会话和新绑定。要切换已有绑定，告诉 Antigravity 下一个任务用哪种模式。

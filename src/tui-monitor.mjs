@@ -119,7 +119,7 @@ function demoSnapshot(time, epoch, t) {
     managers: [
       {
         id: "demo",
-        label: t("演示对话"),
+        label: `Antigravity · ${t("演示对话")}`,
         workspace: "workspace",
         workers,
         runningCount: workers.filter((worker) => worker.state === "running").length,

@@ -5,6 +5,7 @@ import { excerpt, outcomePrefixLimit, parseOutcome, reportFields } from "./recei
 import { ongoing } from "./task-state.mjs";
 import { decodeTurnEvidence } from "./turn-evidence.mjs";
 import { displayCommand } from "./tui-command.mjs";
+import { ownerCodes, ownerLabel } from "./tui-owner.mjs";
 
 const dispatchStates = new Set(["dispatching", "queued", "awaiting_send"]);
 const receiptStates = ["reported", "no_report", "failed", "interrupted"];
@@ -227,6 +228,7 @@ export function openMonitorData({ stateDb, workspace }) {
   let priorWorkers = new Map();
   let priorVersion;
   let groups = [];
+  let codes = new Map();
   let sequence = 0;
   let topology = "[]";
   let closed = false;
@@ -237,6 +239,7 @@ export function openMonitorData({ stateDb, workspace }) {
       const current = version.get().data_version;
       if (current !== priorVersion) {
         groups = readGroups(bound.all(), tasks.all(), workspace);
+        codes = ownerCodes(groups);
         priorVersion = current;
       }
     } catch (error) {
@@ -289,7 +292,7 @@ export function openMonitorData({ stateDb, workspace }) {
       if (!managers.has(managerId))
         managers.set(managerId, {
           id: managerId,
-          label: `Antigravity · ${clean(owner.slice(0, 8), 8)}`,
+          label: clean(ownerLabel(codes.get(owner)), 220),
           workspace: clean(basename(binding?.repo_root ?? directory), 100),
           workers: [],
           runningCount: 0,

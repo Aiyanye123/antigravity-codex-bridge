@@ -60,6 +60,27 @@ For scripts, pass `--default-mode app` or `--default-mode cli` (PowerShell `-Def
 
 Start `agy --agent agydex` from the folder where Codex should work. Keep the bridge's installation folder in place because Antigravity references files there.
 
+### OpenCode v2 (opt-in)
+
+OpenCode v2 is an optional second host; existing installations keep Antigravity as their default. Use [OpenCode v2.5.1](https://github.com/anomalyco/opencode/releases/tag/v2.5.1) and a separate Node.js 22.13+ executable on the same computer. Choose the scope explicitly:
+
+```sh
+node install.mjs --workspace /path/to/project --target opencode --default-mode cli
+# Or: node install.mjs --global --target opencode --default-mode cli
+```
+
+Use `--target all` to configure both hosts and `--target antigravity` (or omit the flag) for the original installer behavior. Restart the OpenCode server after installation, open the target project and select the installed bridge agent before dispatching a task. Do not paste a v1 `plugin` or `promptAsync` example into v2. Keep the bridge directory; local configuration points to it.
+
+OpenCode tasks use a separate owner namespace in the same bridge state. To preserve cross-host CLI writer protection, point both hosts at the **same physical** SQLite file on the same machine via the existing state directory option. Do not copy the active database. Keep approval decisions in the Codex UI or the host's actual confirmation prompt, not in synthetic notification text. A queued notification is not a model response: use the status tool to check a task when its notification has not arrived. TUI records without verified OpenCode session status remain visible.
+
+The installed bridge delegates actual jobs to Codex; this is separate from installing or running the mock-based development checks. To exercise the integration without a real call, use a disposable workspace, temporary configuration/state and a fake Codex executable.
+
+Run the optional OpenCode integration check against a downloaded v2.5.1 binary. It uses a local mock model, temporary state and no Codex login:
+
+```sh
+OPENCODE_TEST_BIN=/absolute/path/to/opencode node --test test/opencode-e2e.test.mjs
+```
+
 ### Use Codex CLI mode
 
 Use `node install.mjs --global --default-mode cli`, or `.\Install.ps1 -Global -DefaultMode cli` in PowerShell, to start turns through Codex CLI, including over SSH or on a headless host. To use Codex App mode by default, rerun the installer for the same scope with `--default-mode app` or `-DefaultMode app`. Restart Antigravity after changing the installation. The default applies to new chats and bindings. To switch the mode of an existing binding, tell Antigravity which mode to use for its next task.

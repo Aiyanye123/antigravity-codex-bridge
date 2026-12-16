@@ -288,8 +288,7 @@ function chart(frame, state, area, entries, workerEvents, managerReports) {
       const received = reportAge >= flightMs && reportAge < receptionMs;
       const glyph = received && monitor.frame % 4 < 2 ? "◎" : "◉";
       frame.put(at - 1, x + 1, glyph, received ? "green" : "accent", "panel");
-      const identity = manager.label?.replace(/^Antigravity · /u, "");
-      const label = ["Antigravity", identity, manager.workspace, received && t("已收到结果")]
+      const label = [manager.label, manager.workspace, received && t("已收到结果")]
         .filter(Boolean)
         .join(" · ");
       const totals = sessionTotals(t, manager.workers.length, manager.runningCount ?? 0, manager.attentionCount ?? 0);

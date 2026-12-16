@@ -39,7 +39,7 @@ const usage = `用法
   --state-db <文件>                    指定已有桥接数据库
   --codex <程序>                      覆盖 Codex 程序
   --default-mode <app|cli>             覆盖新绑定的默认模式
-  --owner <短码或完整 ID>              选择 Antigravity 对话
+  --owner <短码或完整 ID>              选择 Antigravity 或 OpenCode 对话（保留 opencode: 前缀）
   --session <名称>                    选择桥接会话，默认为 default
   --limit <数量>                      用于 tasks、threads、models、replies
   --cursor <游标>                      用于 threads、models
