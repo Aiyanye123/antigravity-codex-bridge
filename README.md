@@ -267,4 +267,4 @@ In **Logo style → Custom logo**, use a UTF-8 `.txt` file or a local PNG, JPG, 
 
 ## License
 
-antigravity-codex-bridge is released under the [MIT License](LICENSE). See [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) for third-party notices.
+antigravity-codex-bridge is released under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). See [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) for third-party notices.

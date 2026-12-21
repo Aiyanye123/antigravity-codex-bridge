@@ -265,6 +265,6 @@ App 和 CLI 模式任务的 `watch` 终态回执与 `status(report_mode: "summar
 | `thread/read: thread not loaded` | App 模式可在 Codex App 打开会话后重试。CLI 模式可绑定本机 CLI 能读取的会话，或新开 Codex 会话。 |
 | Codex 做完了，Antigravity 还没汇报 | 在原对话说「查结果」。等待发送的 App 草稿需在 Codex App 发送。CLI 模式的审批出现在 Antigravity，App 模式的审批出现在 Codex App。 |
 
-## 开源协议
+## 许可协议
 
-antigravity-codex-bridge 使用 [MIT 开源协议](LICENSE)。第三方依赖的许可声明见 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)。
+antigravity-codex-bridge 使用 [MIT + NO CLAUDE 协议（MITNC-1.0）](LICENSE)。第三方依赖的许可声明见 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)。
