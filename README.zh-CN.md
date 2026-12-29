@@ -123,6 +123,8 @@ node --test test/opencode-e2e.test.mjs
 
 在运行中的 CLI 输入 `/agents` 可以看子代理进度，选中它按 `k` 可以停止。结果回到发起任务的 Antigravity 对话，不会创建桥接任务、启动 Codex 回合或改变现有绑定。子代理不可用或任务超出能力时，协调者会说明原因，不会自动转给 Codex。明确说「让 Codex 处理」仍走原来的桥接流程。OpenCode 宿主不受影响。
 
+助手的指令只允许使用 `read_file` 和 `send_message`。CLI 1.6.4 还会向助手展示 `list_resources`、`read_resource` 和 `manage_task`，因此不能单靠工具清单保证权限隔离。
+
 无需账号或真实模型调用也能验证：把 `AGY_TEST_BIN` 设为原生 `agy` 可执行文件的绝对路径，再运行 `node --test test/antigravity-e2e.test.mjs`（已用 CLI 1.6.5 验证）。测试使用临时用户目录和回环地址上的模拟 Gemini 端点，由真实 CLI 启动子代理、读取文件并向主会话回传结果。
 
 ### 在当前目录创建 Codex 会话

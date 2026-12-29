@@ -123,6 +123,8 @@ After installing or upgrading, restart in your project with `agy --agent agydex`
 
 Use `/agents` in the running CLI to inspect the child or press `k` on that child to stop it. Its reply goes to the originating Antigravity conversation; it does not create a bridge task, start a Codex turn, or change a binding. If local delegation is unavailable or insufficient, the coordinator reports the limitation rather than silently switching providers. Saying “use Codex” still takes the usual bridge route. The OpenCode host is unchanged.
 
+The helper is instructed to use only `read_file` and `send_message`. CLI 1.6.4 also advertises `list_resources`, `read_resource`, and `manage_task` to the helper. The tool list alone does not guarantee isolation.
+
 To verify this without an account or a real model request, set `AGY_TEST_BIN` to the absolute path of a native `agy` executable and run `node --test test/antigravity-e2e.test.mjs` (tested with CLI 1.6.5). The test uses a temporary home and a scripted Gemini-compatible endpoint on loopback to exercise the actual child invocation, file read, and reply.
 
 ### Start a new Codex chat in your working folder
