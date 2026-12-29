@@ -303,12 +303,15 @@ function agentPathKey(file) {
   return fingerprint(windows ? resolved.toUpperCase() : resolved);
 }
 
-function planAgent(configRoot, stateRoot, previousStateRoot, source = "src/agent.md") {
-  const flat = path.join(configRoot, "agents/agydex.md");
+function planAgent({ configRoot, previousStateRoot }, stateRoot, name, source, { flatOnly = false } = {}) {
+  const flat = path.join(configRoot, "agents", name + ".md");
   const flatFile = readText(flat);
-  const file =
-    flatFile === undefined && source === "src/agent.md" ? path.join(configRoot, "agents/agydex/agent.md") : flat;
-  const previous = file === flat ? flatFile : readText(file);
+  const folder = path.join(configRoot, "agents", name, "agent.md");
+  const folderFile = flatOnly ? undefined : readText(folder);
+  if (flatFile !== undefined && folderFile !== undefined)
+    throw new Error(`Two definitions of ${name} preserved: ${flat} and ${folder}. Keep one before retrying.`);
+  const file = !flatOnly && flatFile === undefined ? folder : flat;
+  const previous = file === flat ? flatFile : folderFile;
   const text = readText(path.join(root, source));
   if (text === undefined) throw new Error(`Bridge file missing: ${source}`);
   const hash = fingerprint(text);
@@ -323,7 +326,7 @@ function planAgent(configRoot, stateRoot, previousStateRoot, source = "src/agent
       previousStateRoot && previousStateRoot !== stateRoot ? readText(receiptPath(previousStateRoot))?.trim() : null;
     if (installedHash !== prior) {
       throw new Error(
-        `Custom coordinator preserved at ${file}. Restore its managed version or merge it with ${source} before retrying.`,
+        `Custom ${name === "agydex" ? "coordinator" : name} preserved at ${file}. Restore its managed version or merge it with ${source} before retrying.`,
       );
     }
   }
@@ -574,8 +577,9 @@ async function install(argv) {
   if (stateDirectoryInfo && !stateDirectoryInfo.isDirectory())
     throw new Error(`State directory must be a directory: ${stateRoot}`);
   const planAgents = () => [
-    ...(agy ? planAgent(agy.configRoot, stateRoot, agy.previousStateRoot) : []),
-    ...(opencode ? planAgent(opencode.configRoot, stateRoot, opencode.previousStateRoot, "src/agent.opencode.md") : []),
+    ...(agy ? planAgent(agy, stateRoot, "agydex", "src/agent.md") : []),
+    ...(agy ? planAgent(agy, stateRoot, "agydex-local", "src/agent.local.md") : []),
+    ...(opencode ? planAgent(opencode, stateRoot, "agydex", "src/agent.opencode.md", { flatOnly: true }) : []),
   ];
   let agentWrites = planAgents();
   let mode = requestedMode ?? "app";

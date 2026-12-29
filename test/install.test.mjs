@@ -55,6 +55,7 @@ before(() => {
     "mcp.cjs",
     "core.cjs",
     "src/opencode-install.mjs",
+    "src/agent.local.md",
     "src/agent.opencode.md",
     "src/opencode-plugin/server.ts",
   ]) {
@@ -177,7 +178,11 @@ function workspace(name) {
 }
 
 function files(configRoot) {
-  return { agent: path.join(configRoot, "agents/agydex/agent.md"), mcp: path.join(configRoot, "mcp_config.json") };
+  return {
+    agent: path.join(configRoot, "agents/agydex/agent.md"),
+    helper: path.join(configRoot, "agents/agydex-local/agent.md"),
+    mcp: path.join(configRoot, "mcp_config.json"),
+  };
 }
 
 function modeInstallArgs(dir) {
@@ -320,8 +325,8 @@ test("TTY without raw support accepts numbered line input", () => {
   assert.equal(json(files(path.join(dir, ".agents")).mcp).mcpServers.codex_bridge.args[5], "cli");
 });
 
-test("isolated global install uses five arguments and keeps unchanged files and managed receipt", () => {
-  const { agent, mcp } = files(path.join(env.HOME, ".gemini/config"));
+test("isolated global install keeps both agents, their receipts and the bridge configuration unchanged on rerun", () => {
+  const { agent, helper, mcp } = files(path.join(env.HOME, ".gemini/config"));
   const state = path.join(bridge, ".state");
   const testEnv = { ...env, PATH: bin };
   assert.match(install(["--global"], { testEnv }), /Codex App mode by default/);
@@ -336,9 +341,9 @@ test("isolated global install uses five arguments and keeps unchanged files and 
   for (const tool of lazyTools) assert.deepEqual(server.tools[tool], {});
   const receiptDir = path.join(state, "managed-agents");
   const receipts = readdirSync(receiptDir);
-  assert.equal(receipts.length, 1);
-  assert.match(receipts[0], /^[a-f0-9]{128}\.sha512$/);
-  const paths = [agent, mcp, path.join(receiptDir, receipts[0])];
+  assert.equal(receipts.length, 2);
+  for (const name of receipts) assert.match(name, /^[a-f0-9]{128}\.sha512$/);
+  const paths = [agent, helper, mcp, ...receipts.map((name) => path.join(receiptDir, name))];
   const times = paths.map((file) => statSync(file).mtimeMs);
   install(["--global"], { testEnv });
   assert.deepEqual(
@@ -387,7 +392,10 @@ test("legacy configuration and SHA-512 fingerprint support App and CLI mode swit
   assert.equal(readFileSync(legacyAgent, "utf8"), "original legacy folder");
   assert.equal(readFileSync(legacyFlat, "utf8"), "original legacy flat");
   assert.equal(readFileSync(receipt, "utf8"), sha512(content.replaceAll("\r\n", "\n")));
-  assert.deepEqual(readdirSync(receipts), [path.basename(receipt)]);
+  const { helper } = files(configRoot);
+  const helperKey = isWindows ? helper.toUpperCase() : helper;
+  assert.deepEqual(readdirSync(receipts).sort(), [path.basename(receipt), sha512(helperKey) + ".sha512"].sort());
+  assert.equal(readFileSync(helper, "utf8"), readFileSync(path.join(bridge, "src/agent.local.md"), "utf8"));
   const { codex_bridge: cliEntry, other } = json(mcp).mcpServers;
   assert.deepEqual(other, thirdParty);
   assert.equal(cliEntry.disabled, true);
@@ -488,6 +496,41 @@ test("conflicts protect the agent and unrelated server before any writes", () =>
     assert.deepEqual(json(mcp), config);
     assert.equal(readFileSync(agent, "utf8"), originalAgent);
   }
+});
+
+test("Antigravity installs a native, subagent-only helper with file reading and parent replies, outside the MCP protocol", () => {
+  const dir = workspace("native-helper");
+  const { agent, helper, mcp } = files(path.join(dir, ".agents"));
+  install(modeInstallArgs(dir));
+  const header = (file) => readFileSync(file, "utf8").split(/^---\s*$/m)[1];
+  const toolList = (frontmatter) => [...frontmatter.matchAll(/^  - (\S+)\s*$/gm)].map((match) => match[1]);
+  assert.match(header(agent), /^subagent: false$/m); // The coordinator cannot recursively delegate to itself.
+  for (const name of ["invoke_subagent", "send_message", "manage_subagents"])
+    assert.ok(toolList(header(agent)).includes(name), name);
+  const worker = header(helper);
+  for (const field of ["name: agydex-local", "mainAgent: false", "subagent: true", "inheritMcp: false", "model: inherit"])
+    assert.ok(worker.trim().split(/\r?\n/).includes(field), field);
+  assert.deepEqual(toolList(worker), ["read_file", "send_message"]);
+  assert.deepEqual(Object.keys(json(mcp).mcpServers.codex_bridge.tools).sort(), tools);
+});
+
+test("custom and ambiguous local helper definitions stop a workspace installation before any writes", () => {
+  const dir = workspace("custom-local-helper");
+  const state = dir + "-state";
+  const args = ["--workspace", dir, "--state-directory", state, "--target", "antigravity"];
+  const config = path.join(dir, ".agents");
+  const { agent, helper, mcp } = files(config);
+  const flat = path.join(config, "agents/agydex-local.md");
+  mkdirSync(path.dirname(flat), { recursive: true });
+  writeFileSync(flat, "My helper\n");
+  install(args, { error: /Custom agydex-local preserved/ });
+  assert.ok(!existsSync(helper));
+  mkdirSync(path.dirname(helper), { recursive: true });
+  writeFileSync(helper, "Another helper\n");
+  install(args, { error: /Two definitions of agydex-local preserved/ });
+  assert.equal(readFileSync(flat, "utf8"), "My helper\n");
+  assert.equal(readFileSync(helper, "utf8"), "Another helper\n");
+  for (const file of [agent, mcp, state]) assert.ok(!existsSync(file), file);
 });
 
 test("CLI validates scope and app capabilities and skips relative PATH entries", { skip: !isWindows }, () => {

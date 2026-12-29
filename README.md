@@ -7,6 +7,7 @@
 antigravity-codex-bridge connects Antigravity CLI to Codex on Windows, macOS, and Linux so Gemini can coordinate and review work that Codex performs in your project.
 
 - Gemini prepares and dispatches tasks, waits in the background, checks results, and follows up on gaps. It receives a result summary by default to save context and can fetch the full reply on request.
+- For a short read-only task, Gemini can delegate to `agydex-local` inside Antigravity without opening a Codex chat. Use Codex for changes, builds, tests, and larger investigations.
 - Open or bind Codex chats in a default session and any number of parallel sessions. Independent tasks can run in separate Git worktrees (separate directories).
 - Gemini can gather evidence and perform authorized routine Git operations with Antigravity's native terminal. Codex handles source edits, code review, builds, tests, and long materials.
 - The bridge runs locally without a persistent background service. It keeps bindings and task records in SQLite and clears stored reply text from finished tasks after 30 days.
@@ -115,6 +116,16 @@ Use agy agents and agy mcp list to verify that agydex and codex_bridge are avail
 ```
 
 ## Quick start
+
+### Give a small task to Antigravity
+
+After installing or upgrading, restart in your project with `agy --agent agydex`. Try: **“Ask the local Antigravity helper to read README.md and list the prerequisites. Don't use Codex.”** The coordinator passes the paths and question to `agydex-local`, a [native Antigravity subagent](https://antigravity.google/docs/subagents/?tab=cli) with a fresh conversation in the same workspace. It inherits the Antigravity model and can read specified files and message the parent. It has no shell, editing tools, nested delegation, or inherited MCP servers. It can also return a text draft without writing a file.
+
+Use `/agents` in the running CLI to inspect the child or press `k` on that child to stop it. Its reply goes to the originating Antigravity conversation; it does not create a bridge task, start a Codex turn, or change a binding. If local delegation is unavailable or insufficient, the coordinator reports the limitation rather than silently switching providers. Saying “use Codex” still takes the usual bridge route. The OpenCode host is unchanged.
+
+The helper is instructed to use only `read_file` and `send_message`. CLI 1.6.4 also advertises `list_resources`, `read_resource`, and `manage_task` to the helper. The tool list alone does not guarantee isolation.
+
+To verify this without an account or a real model request, set `AGY_TEST_BIN` to the absolute path of a native `agy` executable and run `node --test test/antigravity-e2e.test.mjs` (tested with CLI 1.6.5). The test uses a temporary home and a scripted Gemini-compatible endpoint on loopback to exercise the actual child invocation, file read, and reply.
 
 ### Start a new Codex chat in your working folder
 
