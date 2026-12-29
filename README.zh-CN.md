@@ -7,6 +7,7 @@
 antigravity-codex-bridge 在 Windows、macOS 和 Linux 本机连接 Antigravity CLI 与 Codex，由 Gemini 协调并验收，Codex 在你的项目里执行任务。
 
 - Gemini 整理需求、派发任务、后台等待结果，并按验收条件跟进遗漏。默认接收结果摘要，节省对话上下文，需要时再取完整回复。
+- 查一处配置、对比两份短文件之类的只读任务，Gemini 可以交给 Antigravity 自己的 `agydex-local` 子代理，不用开 Codex 会话。源码修改、构建测试和大范围排查继续由 Codex 处理。
 - 可以在默认会话或多个并行会话中新建、绑定 Codex 会话。不同任务可放在各自的独立 Git 工作树（独立目录）中并行推进。
 - Gemini 可用 Antigravity 原生终端查找证据、执行已获授权的日常 Git 操作。源码修改、代码审阅、构建测试和长材料交给 Codex。
 - 桥接在本机运行，无需常驻服务。绑定和任务记录保存在本地 SQLite，已完结任务的完整回复保留 30 天后自动清理。
@@ -115,6 +116,14 @@ node --test test/opencode-e2e.test.mjs
 ```
 
 ## 快速开始
+
+### 让 Antigravity 子代理处理小任务
+
+安装或升级后，在项目目录重新运行 `agy --agent agydex`。可以直接说：**「让 Antigravity 本地子代理读 README.md，列出安装前需要准备的工具，不用 Codex。」** 协调者把文件路径和问题交给 `agydex-local`。它是 [Antigravity 原生子代理](https://antigravity.google/docs/subagents/?tab=cli)，在同一工作区使用独立对话，沿用 Antigravity 的模型。它可以读指定文件、向主会话回复，也可以拟一段文字供你使用；没有终端、编辑文件、调用下一级子代理或继承 MCP 服务的权限。
+
+在运行中的 CLI 输入 `/agents` 可以看子代理进度，选中它按 `k` 可以停止。结果回到发起任务的 Antigravity 对话，不会创建桥接任务、启动 Codex 回合或改变现有绑定。子代理不可用或任务超出能力时，协调者会说明原因，不会自动转给 Codex。明确说「让 Codex 处理」仍走原来的桥接流程。OpenCode 宿主不受影响。
+
+无需账号或真实模型调用也能验证：把 `AGY_TEST_BIN` 设为原生 `agy` 可执行文件的绝对路径，再运行 `node --test test/antigravity-e2e.test.mjs`（已用 CLI 1.6.5 验证）。测试使用临时用户目录和回环地址上的模拟 Gemini 端点，由真实 CLI 启动子代理、读取文件并向主会话回传结果。
 
 ### 在当前目录创建 Codex 会话
 

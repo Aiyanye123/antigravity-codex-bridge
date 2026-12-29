@@ -11,7 +11,7 @@ This project connects Antigravity CLI to Codex on Windows, macOS, and Linux. Cod
 - `src/worktree.mjs` inspects linked Git worktrees and creates isolated checkouts for new chats.
 - `src/task-state.mjs` reconciles tasks with Codex history. `src/receipt.mjs` extracts replies and formats result summaries.
 - `install.mjs` configures the bridge on all three platforms. `Install.ps1` forwards the Windows PowerShell arguments.
-- `src/agent.md` guides the Antigravity coordinator. `README.md` and `README.zh-CN.md` document installation and usage.
+- `src/agent.md` guides the Antigravity coordinator. `src/agent.local.md` is its native read-only child for small questions; keep it subagent-only, without shell, write, nested delegation or MCP access. OpenCode uses a separate coordinator. `README.md` and `README.zh-CN.md` document installation and usage.
 - `src/agent.zh-CN.md` is a local Chinese reading copy excluded by `.gitignore`. When updating `src/agent.md`, keep the Chinese copy in sync if it exists locally.
 
 ## Build and verify

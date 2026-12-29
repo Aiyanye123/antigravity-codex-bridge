@@ -32,7 +32,7 @@ function fixture(t, { agy = false, version = "opencode v2.5.1", shim } = {}) {
   const root = path.join(temp, "bridge & files");
   const plugin = path.join(root, "src/opencode-plugin");
   for (const folder of [home, bin, dir, plugin]) mkdirSync(folder, { recursive: true });
-  for (const file of ["install.mjs", "src/opencode-install.mjs", "src/agent.opencode.md", "src/agent.md"]) {
+  for (const file of ["install.mjs", "src/opencode-install.mjs", "src/agent.opencode.md", "src/agent.md", "src/agent.local.md"]) {
     copyFileSync(new URL("../" + file, import.meta.url), path.join(root, file));
   }
   writeFileSync(path.join(plugin, "server.ts"), "// fixture");
@@ -191,11 +191,14 @@ test("all reuses the installed state, catches divergent databases, and protects 
   const { run, dir, state, config, agent, mcp } = fixture(t, { agy: true });
   run(["--state-directory", state]);
   assert.equal(existsSync(config), false);
+  const agyReceipts = readdirSync(path.join(state, "managed-agents"));
   run([...both, "--default-mode", "cli"]);
   const db = path.join(state, "bridge.sqlite");
   assert.equal(json(config).plugins[0].options.stateDb, db);
   assert.equal(json(mcp).mcpServers.codex_bridge.args[3], db);
-  assert.equal(readdirSync(path.join(state, "managed-agents")).length, 2);
+  const combined = readdirSync(path.join(state, "managed-agents"));
+  assert.equal(combined.length, agyReceipts.length + 1);
+  assert.ok(agyReceipts.every((name) => combined.includes(name)));
   run([...oc, "--state-directory", path.join(dir, "other")]);
   const before = [read(config), read(mcp)];
   run(both, /different bridge databases/);
@@ -229,11 +232,12 @@ test("a later replacement failure restores both existing and newly installed fil
   const { run, dir, state, mcp, config, agent } = fixture(t, { agy: true });
   run(["--state-directory", state]);
   const before = read(mcp);
+  const receipts = readdirSync(path.join(state, "managed-agents")).sort();
   run([...both, "--default-mode", "cli"], /Rename failed/, 3);
   assert.equal(read(mcp), before);
   assert.equal(existsSync(config), false);
   assert.equal(existsSync(agent), false);
-  assert.equal(readdirSync(path.join(state, "managed-agents")).length, 1);
+  assert.deepEqual(readdirSync(path.join(state, "managed-agents")).sort(), receipts);
   assert.ok(!readdirSync(dir, { recursive: true }).some((name) => name.endsWith(".tmp")));
 });
 
